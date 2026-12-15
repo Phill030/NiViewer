@@ -1,6 +1,26 @@
 #include "SceneHierarchyView.hpp"
 #include "UI/ViewerContext.hpp"
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <string_view>
+
+namespace {
+bool containsCaseInsensitive(std::string_view haystack, std::string_view needleLower) {
+    if (needleLower.empty()) return true;
+    if (needleLower.size() > haystack.size()) return false;
+    const size_t limit = haystack.size() - needleLower.size();
+    for (size_t i = 0; i <= limit; ++i) {
+        size_t j = 0;
+        while (j < needleLower.size() &&
+               static_cast<char>(std::tolower(static_cast<unsigned char>(haystack[i + j]))) == needleLower[j]) {
+            ++j;
+        }
+        if (j == needleLower.size()) return true;
+    }
+    return false;
+}
+} // namespace
 
 void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node) {
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick;
@@ -8,15 +28,15 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node) {
         flags |= ImGuiTreeNodeFlags_Leaf;
     }
 
-    std::string label;
+    char labelBuf[256];
+    const char* hiddenSuffix = node.isHidden ? " (Hidden)" : "";
     if (node.blockIndex >= 0) {
-        label = "[" + std::to_string(node.blockIndex) + "] [" + node.typeName + "] " + node.name;
+        snprintf(labelBuf, sizeof(labelBuf), "[%d] [%s] %s%s",
+                 node.blockIndex, node.typeName.c_str(), node.name.c_str(), hiddenSuffix);
     }
     else {
-        label = "[" + node.typeName + "] " + node.name;
-    }
-    if (node.isHidden) {
-        label += " (Hidden)";
+        snprintf(labelBuf, sizeof(labelBuf), "[%s] %s%s",
+                 node.typeName.c_str(), node.name.c_str(), hiddenSuffix);
     }
 
     ImGui::PushID(node.blockIndex >= 0 ? node.blockIndex : (int)(intptr_t)&node);
@@ -24,7 +44,7 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node) {
     if (node.isHidden) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.65f, 0.65f, 0.65f, 1.0f));
     }
-    bool nodeOpen = ImGui::TreeNodeEx(label.c_str(), flags);
+    bool nodeOpen = ImGui::TreeNodeEx(labelBuf, flags);
     if (node.isHidden) {
         ImGui::PopStyleColor();
     }
@@ -48,31 +68,42 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node) {
 
 void SceneHierarchyView::renderMeshList(SceneData& sceneData) {
     ImGui::SetNextItemWidth(220.0f);
-    ImGui::InputTextWithHint("##meshFilter", "Filter meshes...", m_meshFilter, sizeof(m_meshFilter));
+    if (ImGui::InputTextWithHint("##meshFilter", "Filter meshes...", m_meshFilter, sizeof(m_meshFilter))) {
+        m_meshFilterDirty = true;
+    }
     ImGui::SameLine();
     if (ImGui::SmallButton("Clear##meshFilter")) {
-        m_meshFilter[0] = '\0';
+        if (m_meshFilter[0] != '\0') {
+            m_meshFilter[0] = '\0';
+            m_meshFilterDirty = true;
+        }
     }
 
     bool hasFilter = m_meshFilter[0] != '\0';
     if (hasFilter) {
-        m_filteredMeshIndices.clear();
-        std::string filterStr = m_meshFilter;
-        std::transform(filterStr.begin(), filterStr.end(), filterStr.begin(), ::tolower);
-        for (size_t i = 0; i < sceneData.meshes.size(); ++i) {
-            const auto& mesh = sceneData.meshes[i];
-            std::string nameLower = mesh.name;
-            std::transform(nameLower.begin(), nameLower.end(), nameLower.begin(), ::tolower);
-            std::string texLower = mesh.textureFilename;
-            std::transform(texLower.begin(), texLower.end(), texLower.begin(), ::tolower);
-            std::string glowLower = mesh.glowTextureFilename;
-            std::transform(glowLower.begin(), glowLower.end(), glowLower.begin(), ::tolower);
-            if (nameLower.find(filterStr) != std::string::npos ||
-                texLower.find(filterStr) != std::string::npos ||
-                glowLower.find(filterStr) != std::string::npos ||
-                std::to_string(i).find(filterStr) != std::string::npos) {
-                m_filteredMeshIndices.push_back(static_cast<int>(i));
+        if (m_meshFilterDirty || m_cachedSceneVersion != sceneData.version) {
+            m_filteredMeshIndices.clear();
+            m_filteredMeshIndices.reserve(sceneData.meshes.size());
+
+            std::string filterLower = m_meshFilter;
+            for (char& c : filterLower) {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             }
+
+            char idxBuf[32];
+            for (size_t i = 0; i < sceneData.meshes.size(); ++i) {
+                const auto& mesh = sceneData.meshes[i];
+                int idxLen = snprintf(idxBuf, sizeof(idxBuf), "%zu", i);
+                std::string_view idxView(idxBuf, idxLen > 0 ? static_cast<size_t>(idxLen) : 0);
+                if (containsCaseInsensitive(mesh.name, filterLower) ||
+                    containsCaseInsensitive(mesh.textureFilename, filterLower) ||
+                    containsCaseInsensitive(mesh.glowTextureFilename, filterLower) ||
+                    idxView.find(filterLower) != std::string_view::npos) {
+                    m_filteredMeshIndices.push_back(static_cast<int>(i));
+                }
+            }
+            m_cachedSceneVersion = sceneData.version;
+            m_meshFilterDirty = false;
         }
         ImGui::SameLine();
         ImGui::TextDisabled("(%zu / %zu)", m_filteredMeshIndices.size(), sceneData.meshes.size());
@@ -91,9 +122,14 @@ void SceneHierarchyView::renderMeshList(SceneData& sceneData) {
             ImGui::ColorEdit3("##col", &mesh.baseColor.x, ImGuiColorEditFlags_NoInputs);
             ImGui::SameLine();
 
-            std::string glowTag;
+            char glowTag[256];
             if (mesh.hasGlowTexture) {
-                glowTag = " [Glow: " + mesh.glowTextureFilename + (mesh.glowTextureId != 0 ? "" : " (missing)") + "]";
+                snprintf(glowTag, sizeof(glowTag), " [Glow: %s%s]",
+                         mesh.glowTextureFilename.c_str(),
+                         mesh.glowTextureId != 0 ? "" : " (missing)");
+            }
+            else {
+                glowTag[0] = '\0';
             }
 
             if (mesh.hasTexture) {
@@ -101,19 +137,19 @@ void SceneHierarchyView::renderMeshList(SceneData& sceneData) {
                     ImGui::TextColored(mesh.isHidden ? ImVec4(0.55f, 0.85f, 0.55f, 1.0f) : ImVec4(0.4f, 1.0f, 0.4f, 1.0f),
                                        "%s (%u tris)%s [Tex: %s]%s",
                                        mesh.name.c_str(), mesh.indexCount / 3, mesh.hiddenTag.c_str(),
-                                       mesh.textureFilename.c_str(), glowTag.c_str());
+                                       mesh.textureFilename.c_str(), glowTag);
                 }
                 else {
                     ImGui::TextColored(mesh.isHidden ? ImVec4(0.75f, 0.55f, 0.35f, 1.0f) : ImVec4(1.0f, 0.6f, 0.2f, 1.0f),
                                        "%s (%u tris)%s [Missing: %s]%s",
                                        mesh.name.c_str(), mesh.indexCount / 3, mesh.hiddenTag.c_str(),
-                                       mesh.textureFilename.c_str(), glowTag.c_str());
+                                       mesh.textureFilename.c_str(), glowTag);
                 }
             }
             else if (mesh.hasGlowTexture) {
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f),
                                    "%s (%u tris)%s%s",
-                                   mesh.name.c_str(), mesh.indexCount / 3, mesh.hiddenTag.c_str(), glowTag.c_str());
+                                   mesh.name.c_str(), mesh.indexCount / 3, mesh.hiddenTag.c_str(), glowTag);
             }
             else {
                 if (mesh.isHidden) {

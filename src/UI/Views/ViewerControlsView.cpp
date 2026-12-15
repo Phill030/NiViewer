@@ -10,7 +10,11 @@ void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
     ImGui::SetNextWindowSize(ImVec2(420, 480), layoutCond);
     if (ImGui::Begin(getTitle(), openPtr())) {
         if (ImGui::CollapsingHeader("File & Textures", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::Text("Model: %s", fs::path(ctx.currentFilePath).filename().string().c_str());
+            if (m_cachedFilePath != ctx.currentFilePath) {
+                m_cachedFilePath = ctx.currentFilePath;
+                m_cachedFilename = fs::path(ctx.currentFilePath).filename().string();
+            }
+            ImGui::Text("Model: %s", m_cachedFilename.c_str());
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("%s", ctx.currentFilePath.c_str());
             }

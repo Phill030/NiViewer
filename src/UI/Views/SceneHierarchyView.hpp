@@ -1,6 +1,7 @@
 #pragma once
 #include "UI/IViewerWindow.hpp"
 #include "Core/SceneTypes.hpp"
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,8 @@ public:
 private:
     char m_meshFilter[128] = "";
     std::vector<int> m_filteredMeshIndices;
+    uint64_t m_cachedSceneVersion = UINT64_MAX;
+    bool m_meshFilterDirty = true;
 
     void renderTreeNode(const SceneNodeInfo& node);
     void renderMeshList(SceneData& sceneData);

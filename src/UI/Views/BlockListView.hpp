@@ -1,6 +1,7 @@
 #pragma once
 #include "UI/IViewerWindow.hpp"
 #include "Core/SceneTypes.hpp"
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,8 @@ private:
     std::string m_selectedTypeFilter = "ALL";
     int m_selectedBlockIndex = -1;
     std::vector<int> m_filteredIndices;
+    uint64_t m_cachedSceneVersion = UINT64_MAX;
+    bool m_filterDirty = true;
 
     void renderFilterBar();
     void rebuildFilteredIndices(const SceneData& sceneData);

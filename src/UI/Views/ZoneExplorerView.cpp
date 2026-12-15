@@ -1,6 +1,6 @@
 #include "ZoneExplorerView.hpp"
 #include "UI/ViewerContext.hpp"
-#include <sstream>
+#include <string_view>
 
 void ZoneExplorerView::setPasses(const std::vector<AccessPass>& passes) {
     m_passes = passes;
@@ -36,22 +36,26 @@ void ZoneExplorerView::renderXmlLoader() {
 }
 
 void ZoneExplorerView::insertPath(NavNode& root, const std::string& fullPath, const Zone* zone) {
-    std::stringstream ss(fullPath);
-    std::string segment;
     NavNode* current = &root;
+    std::string_view sv(fullPath);
+    size_t start = 0;
 
-    std::vector<std::string> segments;
-    while (std::getline(ss, segment, '/')) {
-        if (!segment.empty()) segments.push_back(segment);
+    while (start < sv.size()) {
+        size_t slash = sv.find('/', start);
+        size_t end = (slash == std::string_view::npos) ? sv.size() : slash;
+        if (end > start) {
+            std::string part(sv.substr(start, end - start));
+            current = &current->children[part];
+            if (current->label.empty()) {
+                current->label = std::move(part);
+            }
+        }
+        if (slash == std::string_view::npos) break;
+        start = slash + 1;
     }
 
-    for (size_t i = 0; i < segments.size(); ++i) {
-        const auto& part = segments[i];
-        current = &current->children[part];
-        current->label = part;
-        if (i == segments.size() - 1) {
-            current->zone = zone;
-        }
+    if (current != &root) {
+        current->zone = zone;
     }
 }
 

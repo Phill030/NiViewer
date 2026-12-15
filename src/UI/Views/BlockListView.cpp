@@ -1,14 +1,39 @@
 #include "BlockListView.hpp"
 #include "UI/ViewerContext.hpp"
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <string_view>
+
+namespace {
+bool containsCaseInsensitive(std::string_view haystack, std::string_view needleLower) {
+    if (needleLower.empty()) return true;
+    if (needleLower.size() > haystack.size()) return false;
+    const size_t limit = haystack.size() - needleLower.size();
+    for (size_t i = 0; i <= limit; ++i) {
+        size_t j = 0;
+        while (j < needleLower.size() &&
+               static_cast<char>(std::tolower(static_cast<unsigned char>(haystack[i + j]))) == needleLower[j]) {
+            ++j;
+        }
+        if (j == needleLower.size()) return true;
+    }
+    return false;
+}
+} // namespace
 
 void BlockListView::renderFilterBar() {
     ImGui::SetNextItemWidth(260.0f);
-    ImGui::InputTextWithHint("##blockSearch", "Search by type, name, or ID...", m_blockFilter, sizeof(m_blockFilter));
+    if (ImGui::InputTextWithHint("##blockSearch", "Search by type, name, or ID...", m_blockFilter, sizeof(m_blockFilter))) {
+        m_filterDirty = true;
+    }
     ImGui::SameLine();
     if (ImGui::Button("Clear")) {
-        m_blockFilter[0] = '\0';
-        m_selectedTypeFilter = "ALL";
+        if (m_blockFilter[0] != '\0' || m_selectedTypeFilter != "ALL") {
+            m_blockFilter[0] = '\0';
+            m_selectedTypeFilter = "ALL";
+            m_filterDirty = true;
+        }
     }
     ImGui::SameLine();
 
@@ -17,7 +42,10 @@ void BlockListView::renderFilterBar() {
         bool isSelected = (m_selectedTypeFilter == chip);
         if (isSelected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.55f, 0.9f, 1.0f));
         if (ImGui::SmallButton(chip)) {
-            m_selectedTypeFilter = chip;
+            if (m_selectedTypeFilter != chip) {
+                m_selectedTypeFilter = chip;
+                m_filterDirty = true;
+            }
         }
         if (isSelected) ImGui::PopStyleColor();
         ImGui::SameLine();
@@ -28,32 +56,35 @@ void BlockListView::renderFilterBar() {
 void BlockListView::rebuildFilteredIndices(const SceneData& sceneData) {
     m_filteredIndices.clear();
     m_filteredIndices.reserve(sceneData.allBlocks.size());
-    std::string filterStr = m_blockFilter;
-    std::transform(filterStr.begin(), filterStr.end(), filterStr.begin(), ::tolower);
 
+    std::string filterLower = m_blockFilter;
+    for (char& c : filterLower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    const bool hasTextFilter = !filterLower.empty();
+    const bool hasTypeFilter = (m_selectedTypeFilter != "ALL");
+
+    char idxBuf[32];
     for (size_t i = 0; i < sceneData.allBlocks.size(); ++i) {
         const auto& b = sceneData.allBlocks[i];
-        if (m_selectedTypeFilter != "ALL" && b.typeName != m_selectedTypeFilter) {
+        if (hasTypeFilter && b.typeName != m_selectedTypeFilter) {
             continue;
         }
-        if (!filterStr.empty()) {
-            std::string typeLower = b.typeName;
-            std::transform(typeLower.begin(), typeLower.end(), typeLower.begin(), ::tolower);
-            std::string nameLower = b.name;
-            std::transform(nameLower.begin(), nameLower.end(), nameLower.begin(), ::tolower);
-            std::string detailsLower = b.details;
-            std::transform(detailsLower.begin(), detailsLower.end(), detailsLower.begin(), ::tolower);
-            std::string idxStr = std::to_string(b.index);
-
-            if (typeLower.find(filterStr) == std::string::npos &&
-                nameLower.find(filterStr) == std::string::npos &&
-                detailsLower.find(filterStr) == std::string::npos &&
-                idxStr.find(filterStr) == std::string::npos) {
+        if (hasTextFilter) {
+            int idxLen = snprintf(idxBuf, sizeof(idxBuf), "%d", b.index);
+            std::string_view idxView(idxBuf, idxLen > 0 ? static_cast<size_t>(idxLen) : 0);
+            if (!containsCaseInsensitive(b.typeName, filterLower) &&
+                !containsCaseInsensitive(b.name, filterLower) &&
+                !containsCaseInsensitive(b.details, filterLower) &&
+                idxView.find(filterLower) == std::string_view::npos) {
                 continue;
             }
         }
         m_filteredIndices.push_back(static_cast<int>(i));
     }
+
+    m_cachedSceneVersion = sceneData.version;
+    m_filterDirty = false;
 }
 
 void BlockListView::renderTable(const SceneData& sceneData) {
@@ -136,7 +167,9 @@ void BlockListView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
     ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x - 20.0f, 300.0f), layoutCond);
     if (ImGui::Begin(getTitle(), openPtr())) {
         renderFilterBar();
-        rebuildFilteredIndices(sceneData);
+        if (m_filterDirty || m_cachedSceneVersion != sceneData.version) {
+            rebuildFilteredIndices(sceneData);
+        }
 
         ImGui::Text("Showing %zu / %zu blocks", m_filteredIndices.size(), sceneData.allBlocks.size());
 
