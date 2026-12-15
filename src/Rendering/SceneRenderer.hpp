@@ -21,14 +21,12 @@ struct RenderSettings
 
 struct RenderUniforms
 {
-    GLint model = -1;
-    GLint view = -1;
-    GLint projection = -1;
-    GLint lightDir = -1;
+    GLint mvp = -1;
+    GLint normalMatrix = -1;
+    GLint negLightDir = -1;
     GLint useNormalsColor = -1;
     GLint diffuseTexture = -1;
     GLint glowTexture = -1;
-    GLint enableTextures = -1;
     GLint hasTexture = -1;
     GLint hasGlowTexture = -1;
     GLint meshColor = -1;

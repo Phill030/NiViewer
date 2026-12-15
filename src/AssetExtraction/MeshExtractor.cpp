@@ -83,6 +83,13 @@ void MeshExtractor::uploadMeshToGPU(const std::string& name,
     RenderableMesh mesh;
     mesh.name = name.empty() ? "Mesh_" + std::to_string(outScene.meshes.size()) : name;
     mesh.transform = worldTransform;
+    glm::mat3 upper3x3(worldTransform);
+    if (std::abs(glm::determinant(upper3x3)) > 1e-12f) {
+        mesh.normalMatrix = glm::transpose(glm::inverse(upper3x3));
+    }
+    else {
+        mesh.normalMatrix = glm::mat3(1.0f);
+    }
     mesh.texturePath = texturePath;
     mesh.embeddedPixelDataIndex = embeddedPixelDataIndex;
     mesh.hasTexture = (!texturePath.empty() || embeddedPixelDataIndex >= 0);
@@ -195,9 +202,13 @@ void MeshExtractor::uploadMeshToGPU(const std::string& name,
         outScene.maxBound = glm::max(outScene.maxBound, wp);
     }
     if (meshMin.x <= meshMax.x) {
+        mesh.worldMin = meshMin;
+        mesh.worldMax = meshMax;
+        mesh.hasValidBounds = true;
         mesh.worldCenter = 0.5f * (meshMin + meshMax);
     }
     else {
+        mesh.hasValidBounds = false;
         mesh.worldCenter = glm::vec3(worldTransform[3]);
     }
 
@@ -333,11 +344,13 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
             if (tIdx < file.header.blockTypes.size()) {
                 const std::string& tName = file.header.blockTypes[tIdx];
                 if (tName == "NiTexturingProperty" ||
+                    tName == "NiMaterialProperty" ||
                     tName == "BSShaderLightingProperty" ||
                     tName == "BSLightingShaderProperty" ||
                     tName.find("TexturingProperty") != std::string::npos ||
                     tName.find("ShaderLightingProperty") != std::string::npos ||
-                    tName.find("LightingShaderProperty") != std::string::npos) {
+                    tName.find("LightingShaderProperty") != std::string::npos ||
+                    tName.find("MaterialProperty") != std::string::npos) {
                     hasTexturingOrShaderLighting = true;
                 }
             }
@@ -830,6 +843,9 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
         scene.visibleMinBound = scene.minBound;
         scene.visibleMaxBound = scene.maxBound;
     }
+
+    static uint64_t nextSceneVersion = 1;
+    scene.version = nextSceneVersion++;
 
     return scene;
 }

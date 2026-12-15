@@ -21,8 +21,12 @@ struct RenderableMesh
     unsigned int indexCount = 0;
     unsigned int vertexCount = 0;
     glm::mat4 transform = glm::mat4(1.0f);
+    glm::mat3 normalMatrix = glm::mat3(1.0f);
     glm::vec3 baseColor = glm::vec3(0.75f, 0.78f, 0.82f);
     glm::vec3 worldCenter{ 0.0f };
+    glm::vec3 worldMin{ 1e9f };
+    glm::vec3 worldMax{ -1e9f };
+    bool hasValidBounds = false;
     bool visible = true;
     std::string texturePath;
     int embeddedPixelDataIndex = -1;
@@ -126,6 +130,7 @@ struct SceneData
     unsigned int totalTriangles = 0;
     unsigned int totalVertices = 0;
     size_t hiddenMeshCount = 0;
+    uint64_t version = 0;
 
     void clear() {
         for (auto& mesh : meshes) {
@@ -141,6 +146,7 @@ struct SceneData
         totalTriangles = 0;
         totalVertices = 0;
         hiddenMeshCount = 0;
+        ++version;
     }
 
     glm::vec3 getEffectiveMinBound() const {

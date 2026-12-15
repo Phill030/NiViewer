@@ -236,6 +236,14 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Skip rendering while window is minimized to save CPU/GPU
+        int display_w, display_h;
+        glfwGetFramebufferSize(window, &display_w, &display_h);
+        if (display_w == 0 || display_h == 0) {
+            glfwWaitEventsTimeout(0.05);
+            continue;
+        }
+
         // Render 3D Scene to offscreen Framebuffer
         renderer.render(sceneData, camera, fbo, renderSettings);
 
@@ -249,8 +257,6 @@ int main(int argc, char** argv) {
         ImGui::Render();
 
         // Final presentation
-        int display_w, display_h;
-        glfwGetFramebufferSize(window, &display_w, &display_h);
         glViewport(0, 0, display_w, display_h);
         glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
