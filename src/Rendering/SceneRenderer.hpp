@@ -40,14 +40,29 @@ class SceneRenderer
 {
 public:
     SceneRenderer();
-    ~SceneRenderer() = default;
+    ~SceneRenderer();
 
     bool init();
     void render(const SceneData& scene, const OrbitCamera& camera, Framebuffer& fbo, const RenderSettings& settings);
+
+    static int pickMesh(const SceneData& scene,
+                        const OrbitCamera& camera,
+                        int viewportWidth,
+                        int viewportHeight,
+                        float mouseX,
+                        float mouseY,
+                        const RenderSettings& settings);
 
     Shader& getShader() { return shader; }
 
 private:
     Shader shader;
     RenderUniforms uniforms;
+
+    // Wireframe bounding box renderer for selected object
+    Shader lineShader;
+    GLint lineMvpLoc = -1;
+    GLint lineColorLoc = -1;
+    GLuint bboxVao = 0;
+    GLuint bboxVbo = 0;
 };

@@ -71,6 +71,22 @@ void main() {
 }
 )";
 
+static const char* lineVertexShaderSource = R"(#version 330 core
+layout(location = 0) in vec3 aPos;
+uniform mat4 mvp;
+void main() {
+    gl_Position = mvp * vec4(aPos, 1.0);
+}
+)";
+
+static const char* lineFragmentShaderSource = R"(#version 330 core
+out vec4 FragColor;
+uniform vec4 lineColor;
+void main() {
+    FragColor = lineColor;
+}
+)";
+
 namespace {
 struct Frustum
 {
@@ -121,6 +137,11 @@ void RenderUniforms::init(GLuint prog) {
 
 SceneRenderer::SceneRenderer() = default;
 
+SceneRenderer::~SceneRenderer() {
+    if (bboxVbo != 0) { glDeleteBuffers(1, &bboxVbo); bboxVbo = 0; }
+    if (bboxVao != 0) { glDeleteVertexArrays(1, &bboxVao); bboxVao = 0; }
+}
+
 bool SceneRenderer::init() {
     if (!shader.init(vertexShaderSource, fragmentShaderSource)) {
         return false;
@@ -130,7 +151,155 @@ bool SceneRenderer::init() {
     shader.use();
     glUniform1i(uniforms.diffuseTexture, 0);
     glUniform1i(uniforms.glowTexture, 1);
+
+    if (lineShader.init(lineVertexShaderSource, lineFragmentShaderSource)) {
+        lineMvpLoc = glGetUniformLocation(lineShader.id, "mvp");
+        lineColorLoc = glGetUniformLocation(lineShader.id, "lineColor");
+
+        // 12 edges of unit cube [0, 1]^3
+        static const float cubeLines[24 * 3] = {
+            // Bottom face
+            0,0,0, 1,0,0,  1,0,0, 1,1,0,  1,1,0, 0,1,0,  0,1,0, 0,0,0,
+            // Top face
+            0,0,1, 1,0,1,  1,0,1, 1,1,1,  1,1,1, 0,1,1,  0,1,1, 0,0,1,
+            // Vertical edges
+            0,0,0, 0,0,1,  1,0,0, 1,0,1,  1,1,0, 1,1,1,  0,1,0, 0,1,1
+        };
+
+        glGenVertexArrays(1, &bboxVao);
+        glGenBuffers(1, &bboxVbo);
+        glBindVertexArray(bboxVao);
+        glBindBuffer(GL_ARRAY_BUFFER, bboxVbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(cubeLines), cubeLines, GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+        glBindVertexArray(0);
+    }
+
     return true;
+}
+
+int SceneRenderer::pickMesh(const SceneData& scene,
+                            const OrbitCamera& camera,
+                            int viewportWidth,
+                            int viewportHeight,
+                            float mouseX,
+                            float mouseY,
+                            const RenderSettings& settings) {
+    if (viewportWidth <= 0 || viewportHeight <= 0 || scene.meshes.empty()) {
+        return -1;
+    }
+
+    float aspect = static_cast<float>(viewportWidth) / static_cast<float>(viewportHeight);
+    float farClip = std::max(100000.0f, camera.distance * 10.0f);
+    float nearClip = std::max(0.1f, camera.distance * 0.0001f);
+    glm::mat4 projection = glm::perspective(glm::radians(45.0f), aspect, nearClip, farClip);
+    glm::mat4 view = camera.getViewMatrix();
+
+    glm::mat4 baseModel(1.0f);
+    if (settings.rotateZtoY) {
+        baseModel = glm::rotate(baseModel, glm::radians(-90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+    }
+
+    glm::mat4 viewProjBase = settings.rotateZtoY ? (projection * view * baseModel) : (projection * view);
+    glm::mat4 invViewProjBase = glm::inverse(viewProjBase);
+
+    float ndcX = (2.0f * mouseX) / static_cast<float>(viewportWidth) - 1.0f;
+    float ndcY = 1.0f - (2.0f * mouseY) / static_cast<float>(viewportHeight);
+
+    glm::vec4 nearPt = invViewProjBase * glm::vec4(ndcX, ndcY, -1.0f, 1.0f);
+    glm::vec4 farPt = invViewProjBase * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
+    if (std::abs(nearPt.w) < 1e-6f || std::abs(farPt.w) < 1e-6f) {
+        return -1;
+    }
+
+    glm::vec3 rayOrigin = glm::vec3(nearPt) / nearPt.w;
+    glm::vec3 rayEnd = glm::vec3(farPt) / farPt.w;
+    glm::vec3 rayDir = glm::normalize(rayEnd - rayOrigin);
+
+    auto intersectAABB = [&](const glm::vec3& bMin, const glm::vec3& bMax, float maxT, float& outTMin) -> bool {
+        float tMin = 0.0f;
+        float tMax = maxT;
+        for (int axis = 0; axis < 3; ++axis) {
+            float d = rayDir[axis];
+            if (std::abs(d) < 1e-8f) {
+                if (rayOrigin[axis] < bMin[axis] || rayOrigin[axis] > bMax[axis]) return false;
+            }
+            else {
+                float invD = 1.0f / d;
+                float t1 = (bMin[axis] - rayOrigin[axis]) * invD;
+                float t2 = (bMax[axis] - rayOrigin[axis]) * invD;
+                if (t1 > t2) std::swap(t1, t2);
+                tMin = std::max(tMin, t1);
+                tMax = std::min(tMax, t2);
+                if (tMin > tMax) return false;
+            }
+        }
+        outTMin = tMin;
+        return true;
+    };
+
+    float closestT = 1e30f;
+    int bestMeshIdx = -1;
+
+    for (size_t i = 0; i < scene.meshes.size(); ++i) {
+        const auto& mesh = scene.meshes[i];
+        if (!mesh.visible) continue;
+        if (mesh.isHidden && !settings.showHidden) continue;
+        if (mesh.vertices.empty() || mesh.indices.size() < 3) continue;
+
+        float aabbT = 0.0f;
+        if (mesh.hasValidBounds && !intersectAABB(mesh.worldMin, mesh.worldMax, closestT, aabbT)) {
+            continue;
+        }
+
+        // Transform ray into mesh local space
+        if (std::abs(glm::determinant(glm::mat3(mesh.transform))) < 1e-12f) continue;
+        glm::mat4 invModel = glm::inverse(mesh.transform);
+        glm::vec3 localOrigin = glm::vec3(invModel * glm::vec4(rayOrigin, 1.0f));
+        glm::vec3 localDir = glm::vec3(invModel * glm::vec4(rayDir, 0.0f));
+
+        // Moller-Trumbore ray-triangle intersection
+        const size_t triCount = mesh.indices.size() / 3;
+        for (size_t t = 0; t < triCount; ++t) {
+            uint32_t i0 = mesh.indices[t * 3 + 0];
+            uint32_t i1 = mesh.indices[t * 3 + 1];
+            uint32_t i2 = mesh.indices[t * 3 + 2];
+            if (i0 >= mesh.vertices.size() || i1 >= mesh.vertices.size() || i2 >= mesh.vertices.size()) continue;
+
+            const glm::vec3& v0 = mesh.vertices[i0].position;
+            const glm::vec3& v1 = mesh.vertices[i1].position;
+            const glm::vec3& v2 = mesh.vertices[i2].position;
+
+            glm::vec3 e1 = v1 - v0;
+            glm::vec3 e2 = v2 - v0;
+            glm::vec3 pvec = glm::cross(localDir, e2);
+            float det = glm::dot(e1, pvec);
+            if (std::abs(det) < 1e-8f) continue;
+
+            float invDet = 1.0f / det;
+            glm::vec3 tvec = localOrigin - v0;
+            float u = glm::dot(tvec, pvec) * invDet;
+            if (u < 0.0f || u > 1.0f) continue;
+
+            glm::vec3 qvec = glm::cross(tvec, e1);
+            float v = glm::dot(localDir, qvec) * invDet;
+            if (v < 0.0f || u + v > 1.0f) continue;
+
+            float localT = glm::dot(e2, qvec) * invDet;
+            if (localT <= 0.0f) continue;
+
+            glm::vec3 localHit = localOrigin + localDir * localT;
+            glm::vec3 worldHit = glm::vec3(mesh.transform * glm::vec4(localHit, 1.0f));
+            float worldT = glm::dot(worldHit - rayOrigin, rayDir);
+            if (worldT > 0.0f && worldT < closestT) {
+                closestT = worldT;
+                bestMeshIdx = static_cast<int>(i);
+            }
+        }
+    }
+
+    return bestMeshIdx;
 }
 
 void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Framebuffer& fbo, const RenderSettings& settings) {
@@ -412,6 +581,31 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
         glDisable(GL_BLEND);
+    }
+
+    // Draw 3D selection bounding box overlay
+    if (scene.selection.hasSelection() && scene.selection.hasValidBounds && bboxVao != 0 && lineShader.id != 0) {
+        glm::vec3 bMin = scene.selection.worldMin;
+        glm::vec3 bMax = scene.selection.worldMax;
+        glm::vec3 pad = glm::max((bMax - bMin) * 0.005f, glm::vec3(0.05f));
+        bMin -= pad;
+        bMax += pad;
+
+        glm::mat4 boxModel = glm::translate(glm::mat4(1.0f), bMin) * glm::scale(glm::mat4(1.0f), bMax - bMin);
+        glm::mat4 boxMvp = viewProjBase * boxModel;
+
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glDisable(GL_BLEND);
+
+        lineShader.use();
+        glUniformMatrix4fv(lineMvpLoc, 1, GL_FALSE, glm::value_ptr(boxMvp));
+        glUniform4f(lineColorLoc, 1.0f, 0.85f, 0.15f, 1.0f);
+        glLineWidth(2.0f);
+        glBindVertexArray(bboxVao);
+        glDrawArrays(GL_LINES, 0, 24);
+        glLineWidth(1.0f);
     }
 
     glBindVertexArray(0);
