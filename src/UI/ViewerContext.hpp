@@ -28,4 +28,9 @@ struct ViewerContext
     std::function<void(const std::string&)>& onLoadFile;
     std::function<void()>& onReloadTextures;
     std::function<void()>& onResetCamera;
+    std::function<void()>& onExportSceneFbx;
+    std::function<void()>& onExportSelectedFbx;
+
+    const std::string& exportStatusMessage;
+    bool exportStatusIsError;
 };

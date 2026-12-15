@@ -30,6 +30,13 @@ public:
     std::function<void(const std::string&)> onLoadFile;
     std::function<void()> onReloadTextures;
     std::function<void()> onResetCamera;
+    std::function<void()> onExportSceneFbx;
+    std::function<void()> onExportSelectedFbx;
+
+    void setExportStatus(bool success, const std::string& message) {
+        m_exportStatusIsError = !success;
+        m_exportStatusMessage = message;
+    }
 
     ViewerUI();
 
@@ -50,6 +57,8 @@ public:
 
 private:
     float m_menuBarHeight = 0.0f;
+    std::string m_exportStatusMessage;
+    bool m_exportStatusIsError = false;
 
     // Ownership lives in m_windows; these are non-owning pointers cached
     // at construction time purely for the typed accessors above.
@@ -61,5 +70,5 @@ private:
 
     std::vector<std::unique_ptr<IViewerWindow>> m_windows;
 
-    void renderMainMenuBar(GLFWwindow* window);
+    void renderMainMenuBar(GLFWwindow* window, const SceneData& sceneData);
 };

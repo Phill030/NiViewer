@@ -22,10 +22,15 @@ bool containsCaseInsensitive(std::string_view haystack, std::string_view needleL
 }
 } // namespace
 
-void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node) {
+void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext& ctx) {
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick;
     if (node.children.empty()) {
         flags |= ImGuiTreeNodeFlags_Leaf;
+    }
+    if (ctx.sceneData.selection.hasSelection() &&
+        node.blockIndex >= 0 &&
+        ctx.sceneData.selection.groupBlockIndex == node.blockIndex) {
+        flags |= ImGuiTreeNodeFlags_Selected;
     }
 
     char labelBuf[256];
@@ -49,8 +54,52 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node) {
         ImGui::PopStyleColor();
     }
 
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) {
+        ctx.sceneData.selectSubtree(node);
+    }
+
+    if (ImGui::BeginPopupContextItem()) {
+        std::vector<int> subMeshes = ctx.sceneData.getSubtreeMeshIndices(node);
+        bool hasMeshes = !subMeshes.empty();
+
+        ImGui::TextDisabled("%s (%zu mesh%s)", node.name.c_str(), subMeshes.size(), subMeshes.size() == 1 ? "" : "es");
+        ImGui::Separator();
+
+        if (ImGui::MenuItem("Select in Viewport", nullptr, false, hasMeshes)) {
+            ctx.sceneData.selectSubtree(node);
+        }
+        if (ImGui::MenuItem("Frame Camera", nullptr, false, hasMeshes)) {
+            if (ctx.sceneData.selectSubtree(node) && ctx.sceneData.selection.hasValidBounds) {
+                ctx.camera.frameBounds(ctx.sceneData.selection.worldMin, ctx.sceneData.selection.worldMax);
+            }
+        }
+        if (ImGui::MenuItem("Export Node as .fbx...", nullptr, false, hasMeshes)) {
+            if (ctx.sceneData.selectSubtree(node) && ctx.onExportSelectedFbx) {
+                ctx.onExportSelectedFbx();
+            }
+        }
+        if (hasMeshes) {
+            ImGui::Separator();
+            if (ImGui::MenuItem("Show All Meshes")) {
+                for (int idx : subMeshes) {
+                    ctx.sceneData.meshes[idx].visible = true;
+                }
+            }
+            if (ImGui::MenuItem("Hide All Meshes")) {
+                for (int idx : subMeshes) {
+                    ctx.sceneData.meshes[idx].visible = false;
+                }
+            }
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Copy Name")) {
+            ImGui::SetClipboardText(node.name.c_str());
+        }
+        ImGui::EndPopup();
+    }
+
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Block: %d\nTranslation: (%.2f, %.2f, %.2f)\nScale: %.2f\nFlags: 0x%04X%s",
+        ImGui::SetTooltip("Block: %d\nTranslation: (%.2f, %.2f, %.2f)\nScale: %.2f\nFlags: 0x%04X%s\n(Right-click for options)",
                           node.blockIndex,
                           node.translation.x, node.translation.y, node.translation.z, node.scale,
                           node.flags, node.isHidden ? " [Bit 0 Hidden]" : "");
@@ -58,7 +107,7 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node) {
 
     if (nodeOpen) {
         for (const auto& child : node.children) {
-            renderTreeNode(child);
+            renderTreeNode(child, ctx);
         }
         ImGui::TreePop();
     }
@@ -66,7 +115,8 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node) {
     ImGui::PopID();
 }
 
-void SceneHierarchyView::renderMeshList(SceneData& sceneData) {
+void SceneHierarchyView::renderMeshList(ViewerContext& ctx) {
+    SceneData& sceneData = ctx.sceneData;
     ImGui::SetNextItemWidth(220.0f);
     if (ImGui::InputTextWithHint("##meshFilter", "Filter meshes...", m_meshFilter, sizeof(m_meshFilter))) {
         m_meshFilterDirty = true;
@@ -161,6 +211,39 @@ void SceneHierarchyView::renderMeshList(SceneData& sceneData) {
                 }
             }
 
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                sceneData.selectMesh(i, false);
+            }
+
+            if (ImGui::BeginPopupContextItem("MeshCtx")) {
+                ImGui::TextDisabled("%s", mesh.name.c_str());
+                ImGui::Separator();
+                if (ImGui::MenuItem("Select Mesh")) {
+                    sceneData.selectMesh(i, false);
+                }
+                if (sceneData.getGroupMeshCount(mesh.objectGroupBlockIndex) > 1) {
+                    if (ImGui::MenuItem("Select Whole Object")) {
+                        sceneData.selectMesh(i, true);
+                    }
+                }
+                if (ImGui::MenuItem("Frame Camera", nullptr, false, mesh.hasValidBounds)) {
+                    sceneData.selectMesh(i, false);
+                    ctx.camera.frameBounds(mesh.worldMin, mesh.worldMax);
+                }
+                if (ImGui::MenuItem("Export Mesh as .fbx...")) {
+                    sceneData.selectMesh(i, false);
+                    if (ctx.onExportSelectedFbx) ctx.onExportSelectedFbx();
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem(mesh.visible ? "Hide Mesh" : "Show Mesh")) {
+                    mesh.visible = !mesh.visible;
+                }
+                if (ImGui::MenuItem("Copy Name")) {
+                    ImGui::SetClipboardText(mesh.name.c_str());
+                }
+                ImGui::EndPopup();
+            }
+
             if (mesh.isHidden && !mesh.tooltipReason.empty() && ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("%s", mesh.tooltipReason.c_str());
             }
@@ -180,13 +263,13 @@ void SceneHierarchyView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
             }
             else {
                 for (const auto& root : ctx.sceneData.rootNodes) {
-                    renderTreeNode(root);
+                    renderTreeNode(root, ctx);
                 }
             }
         }
 
         if (ImGui::CollapsingHeader("Meshes List", ImGuiTreeNodeFlags_DefaultOpen)) {
-            renderMeshList(ctx.sceneData);
+            renderMeshList(ctx);
         }
     }
     ImGui::End();

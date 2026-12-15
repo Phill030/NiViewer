@@ -23,7 +23,19 @@ void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                 if (ctx.onResetCamera) ctx.onResetCamera();
             }
             ImGui::SameLine();
-            ImGui::TextDisabled("(Drop .nif onto viewer)");
+            if (ImGui::Button("Export as .fbx")) {
+                if (ctx.onExportSceneFbx) ctx.onExportSceneFbx();
+            }
+            if (ctx.sceneData.selection.hasSelection()) {
+                ImGui::SameLine();
+                if (ImGui::Button("Export Selected (.fbx)")) {
+                    if (ctx.onExportSelectedFbx) ctx.onExportSelectedFbx();
+                }
+            }
+            if (!ctx.exportStatusMessage.empty()) {
+                ImVec4 statusCol = ctx.exportStatusIsError ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : ImVec4(0.4f, 1.0f, 0.4f, 1.0f);
+                ImGui::TextColored(statusCol, "%s", ctx.exportStatusMessage.c_str());
+            }
 
             ImGui::Separator();
             ImGui::Checkbox("Enable Textures", &ctx.renderSettings.enableTextures);

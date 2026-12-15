@@ -10,6 +10,7 @@
 #include "Core/Camera.hpp"
 #include "Core/Framebuffer.hpp"
 #include "AssetExtraction/MeshExtractor.hpp"
+#include "AssetExtraction/FbxExporter.hpp"
 #include "AssetExtraction/TextureManager.hpp"
 #include "Rendering/SceneRenderer.hpp"
 #include "UI/ViewerUI.hpp"
@@ -21,7 +22,57 @@
 #include <string>
 #include <algorithm>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#undef APIENTRY
+#include <windows.h>
+#include <commdlg.h>
+#endif
+
 namespace fs = std::filesystem;
+
+static std::string sanitizeFilename(const std::string& name) {
+    std::string out;
+    out.reserve(name.size());
+    for (char c : name) {
+        if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|') {
+            out.push_back('_');
+        }
+        else {
+            out.push_back(c);
+        }
+    }
+    return out.empty() ? "export" : out;
+}
+
+static std::string showSaveFbxDialog(const std::string& defaultName) {
+#ifdef _WIN32
+    char fileBuf[MAX_PATH] = "";
+    std::string suggested = sanitizeFilename(defaultName);
+    if (suggested.size() < 4 || suggested.substr(suggested.size() - 4) != ".fbx") {
+        suggested += ".fbx";
+    }
+    strncpy_s(fileBuf, sizeof(fileBuf), suggested.c_str(), _TRUNCATE);
+
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFilter = "FBX Files (*.fbx)\0*.fbx\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = "fbx";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (GetSaveFileNameA(&ofn)) {
+        return std::string(fileBuf);
+    }
+    return "";
+#else
+    return sanitizeFilename(defaultName) + ".fbx";
+#endif
+}
 
 static void glfwErrorCallback(int error, const char* description) {
     std::cerr << "GLFW Error " << error << ": " << description << "\n";
@@ -186,6 +237,57 @@ int main(int argc, char** argv) {
         }
         else {
             camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound());
+        }
+    };
+    ui.onExportSceneFbx = [&]() {
+        std::vector<const RenderableMesh*> toExport;
+        toExport.reserve(sceneData.meshes.size());
+        for (const auto& m : sceneData.meshes) {
+            if (!m.visible) continue;
+            if (m.isHidden && !renderSettings.showHidden) continue;
+            toExport.push_back(&m);
+        }
+        if (toExport.empty()) {
+            ui.setExportStatus(false, "No visible meshes to export.");
+            return;
+        }
+        std::string defaultName = fs::path(currentFilePath).stem().string();
+        std::string outPath = showSaveFbxDialog(defaultName);
+        if (outPath.empty()) return;
+
+        std::string err;
+        size_t texCount = 0;
+        if (FbxExporter::exportMeshes(outPath, toExport, renderSettings.rotateZtoY, false, err, &texCount)) {
+            ui.setExportStatus(true, "Exported: " + fs::path(outPath).filename().string() +
+                                     " (" + std::to_string(texCount) + " texture" + (texCount == 1 ? "" : "s") + ")");
+        }
+        else {
+            ui.setExportStatus(false, "Export failed: " + err);
+        }
+    };
+    ui.onExportSelectedFbx = [&]() {
+        if (!sceneData.selection.hasSelection()) {
+            ui.setExportStatus(false, "No object selected.");
+            return;
+        }
+        std::vector<const RenderableMesh*> toExport;
+        toExport.reserve(sceneData.selection.meshIndices.size());
+        for (int idx : sceneData.selection.meshIndices) {
+            if (idx >= 0 && idx < static_cast<int>(sceneData.meshes.size())) {
+                toExport.push_back(&sceneData.meshes[idx]);
+            }
+        }
+        std::string outPath = showSaveFbxDialog(sceneData.selection.label);
+        if (outPath.empty()) return;
+
+        std::string err;
+        size_t texCount = 0;
+        if (FbxExporter::exportMeshes(outPath, toExport, renderSettings.rotateZtoY, true, err, &texCount)) {
+            ui.setExportStatus(true, "Exported object: " + fs::path(outPath).filename().string() +
+                                     " (" + std::to_string(texCount) + " texture" + (texCount == 1 ? "" : "s") + ")");
+        }
+        else {
+            ui.setExportStatus(false, "Export failed: " + err);
         }
     };
     ui.getZoneExplorer().onLoadXmlRequested = [&](const std::string& path) {

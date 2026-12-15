@@ -20,11 +20,18 @@ ViewerUI::ViewerUI() {
     m_windows.push_back(std::move(zones));
 }
 
-void ViewerUI::renderMainMenuBar(GLFWwindow* window) {
+void ViewerUI::renderMainMenuBar(GLFWwindow* window, const SceneData& sceneData) {
     m_menuBarHeight = 0.0f;
     if (ImGui::BeginMainMenuBar()) {
         m_menuBarHeight = ImGui::GetWindowSize().y;
         if (ImGui::BeginMenu("File")) {
+            if (ImGui::MenuItem("Export Scene as .fbx...")) {
+                if (onExportSceneFbx) onExportSceneFbx();
+            }
+            if (ImGui::MenuItem("Export Selected as .fbx...", nullptr, false, sceneData.selection.hasSelection())) {
+                if (onExportSelectedFbx) onExportSelectedFbx();
+            }
+            ImGui::Separator();
             if (ImGui::MenuItem("Reset Camera", "F")) {
                 if (onResetCamera) onResetCamera();
             }
@@ -88,7 +95,7 @@ void ViewerUI::render(GLFWwindow* window,
                       Framebuffer& fbo,
                       TextureManager& textureManager,
                       const std::string& currentFilePath) {
-    renderMainMenuBar(window);
+    renderMainMenuBar(window, sceneData);
 
     ImGuiCond layoutCond = layoutNeedsReset ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
 
@@ -103,7 +110,11 @@ void ViewerUI::render(GLFWwindow* window,
         m_menuBarHeight,
         onLoadFile,
         onReloadTextures,
-        onResetCamera
+        onResetCamera,
+        onExportSceneFbx,
+        onExportSelectedFbx,
+        m_exportStatusMessage,
+        m_exportStatusIsError
     };
 
     for (auto& win : m_windows) {
