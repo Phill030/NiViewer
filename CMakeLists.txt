@@ -104,6 +104,7 @@ set(HEADER_FILES
     "src/UI/Views/ViewportView.hpp"
 
     "src/AssetExtraction/MeshExtractor.hpp"
+    "src/AssetExtraction/FbxExporter.hpp"
     "src/AssetExtraction/TextureManager.hpp"
     "src/AssetExtraction/ZoneParser.hpp"
     "src/AssetExtraction/FileMapping.hpp"
@@ -131,6 +132,7 @@ set(SOURCE_FILES
     "src/UI/Views/ViewportView.cpp"
 
     "src/AssetExtraction/MeshExtractor.cpp"
+    "src/AssetExtraction/FbxExporter.cpp"
     "src/AssetExtraction/TextureManager.cpp"
     "src/AssetExtraction/ZoneParser.cpp"
     "src/AssetExtraction/FileMapping.cpp"
@@ -155,6 +157,7 @@ target_link_libraries(NiViewer PRIVATE
 
 # Copy DLL on Windows post-build
 if(WIN32)
+    target_link_libraries(NiViewer PRIVATE comdlg32)
     add_custom_command(TARGET NiViewer POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
         $<TARGET_FILE:NiForge>

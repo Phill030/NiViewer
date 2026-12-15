@@ -64,6 +64,9 @@ glm::mat4 MeshExtractor::getLocalTransform(const NiAvObject& avObj) {
 }
 
 void MeshExtractor::uploadMeshToGPU(const std::string& name,
+                                    int blockIndex,
+                                    int objectGroupBlockIndex,
+                                    const std::string& objectGroupName,
                                     const std::vector<Vertex>& vertices,
                                     const std::vector<uint32_t>& indices,
                                     const glm::mat4& worldTransform,
@@ -76,12 +79,18 @@ void MeshExtractor::uploadMeshToGPU(const std::string& name,
                                     bool hiddenByMissingProperty,
                                     const NiAlphaProperty* alphaProp,
                                     const NiZBufferProperty* zbufProp,
+                                    const NiMaterialProperty* matProp,
                                     bool hasVertexColors,
                                     SceneData& outScene) {
     if (vertices.empty() || indices.empty()) return;
 
     RenderableMesh mesh;
     mesh.name = name.empty() ? "Mesh_" + std::to_string(outScene.meshes.size()) : name;
+    mesh.blockIndex = blockIndex;
+    mesh.objectGroupBlockIndex = (objectGroupBlockIndex >= 0) ? objectGroupBlockIndex : blockIndex;
+    mesh.objectGroupName = !objectGroupName.empty() ? objectGroupName : mesh.name;
+    mesh.vertices = vertices;
+    mesh.indices = indices;
     mesh.transform = worldTransform;
     glm::mat3 upper3x3(worldTransform);
     if (std::abs(glm::determinant(upper3x3)) > 1e-12f) {
@@ -173,6 +182,16 @@ void MeshExtractor::uploadMeshToGPU(const std::string& name,
         }
     }
 
+    if (matProp) {
+        mesh.hasMaterial = true;
+        mesh.ambientColor = glm::vec3(matProp->ambientColor.r, matProp->ambientColor.g, matProp->ambientColor.b);
+        mesh.diffuseColor = glm::vec3(matProp->diffuseColor.r, matProp->diffuseColor.g, matProp->diffuseColor.b);
+        mesh.specularColor = glm::vec3(matProp->specularColor.r, matProp->specularColor.g, matProp->specularColor.b);
+        mesh.emissiveColor = glm::vec3(matProp->emissiveColor.r, matProp->emissiveColor.g, matProp->emissiveColor.b);
+        mesh.glossiness = matProp->glossiness;
+        mesh.materialAlpha = matProp->alpha;
+    }
+
     if (mesh.hasAlphaBlend) {
         if (mesh.isAdditive) mesh.hiddenTag += " [Additive]";
         else mesh.hiddenTag += " [AlphaBlend]";
@@ -250,12 +269,14 @@ void MeshExtractor::uploadMeshToGPU(const std::string& name,
 
     outScene.totalVertices += mesh.vertexCount;
     outScene.totalTriangles += mesh.indexCount / 3;
-    outScene.meshes.push_back(mesh);
+    outScene.meshes.push_back(std::move(mesh));
 }
 
 void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, const glm::mat4& parentTransform,
                                  SceneData& outScene, SceneNodeInfo* parentNodeInfo,
                                  std::unordered_set<const NiAvObject*>& visitedObjects,
+                                 int objectGroupBlockIndex,
+                                 const std::string& objectGroupName,
                                  const std::string& parentTexturePath,
                                  int parentEmbeddedPixelDataIndex,
                                  const std::string& parentGlowTexturePath,
@@ -263,7 +284,8 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                                  bool parentHidden,
                                  bool parentHasTexturingOrShaderLighting,
                                  std::shared_ptr<NiAlphaProperty> parentAlphaProperty,
-                                 std::shared_ptr<NiZBufferProperty> parentZBufferProperty) {
+                                 std::shared_ptr<NiZBufferProperty> parentZBufferProperty,
+                                 std::shared_ptr<NiMaterialProperty> parentMaterialProperty) {
     if (!obj) return;
     if (!visitedObjects.insert(obj).second) {
         return;
@@ -299,6 +321,7 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
     bool hasTexturingOrShaderLighting = parentHasTexturingOrShaderLighting;
     std::shared_ptr<NiAlphaProperty> alphaProperty = parentAlphaProperty;
     std::shared_ptr<NiZBufferProperty> zbufferProperty = parentZBufferProperty;
+    std::shared_ptr<NiMaterialProperty> materialProperty = parentMaterialProperty;
 
     for (uint32_t propIdx : obj->properties) {
         if (propIdx < file.blocks.size() && file.blocks[propIdx]) {
@@ -308,10 +331,27 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
             if (auto zb = dynamic_pointer_cast<NiZBufferProperty>(file.blocks[propIdx])) {
                 zbufferProperty = zb;
             }
+            if (auto mp = dynamic_pointer_cast<NiMaterialProperty>(file.blocks[propIdx])) {
+                materialProperty = mp;
+            }
             if (auto texProp = dynamic_pointer_cast<NiTexturingProperty>(file.blocks[propIdx])) {
                 hasTexturingOrShaderLighting = true;
+                const std::optional<TexDesc>* primaryTexDesc = nullptr;
                 if (texProp->hasBaseTexture && texProp->baseTexture) {
-                    int srcIdx = texProp->baseTexture->source.value;
+                    primaryTexDesc = &texProp->baseTexture;
+                }
+                else if (texProp->hasDarkTexture && texProp->darkTexture) {
+                    primaryTexDesc = &texProp->darkTexture;
+                }
+                else if (texProp->hasDetailTexture && texProp->detailTexture) {
+                    primaryTexDesc = &texProp->detailTexture;
+                }
+                else if (texProp->hasDecal0Texture && texProp->decal0Texture) {
+                    primaryTexDesc = &texProp->decal0Texture;
+                }
+
+                if (primaryTexDesc && primaryTexDesc->has_value()) {
+                    int srcIdx = (*primaryTexDesc)->source.value;
                     if (srcIdx >= 0 && srcIdx < (int)file.blocks.size() && file.blocks[srcIdx]) {
                         if (auto srcTex = dynamic_pointer_cast<NiSourceTexture>(file.blocks[srcIdx])) {
                             texturePath = srcTex->filePath;
@@ -363,14 +403,23 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
 
     if (auto node = dynamic_cast<NiNode*>(obj)) {
         if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiNode";
+
+        int nextGroupBlockIndex = objectGroupBlockIndex;
+        std::string nextGroupName = objectGroupName;
+        if (nextGroupBlockIndex < 0 && parentNodeInfo != nullptr && !obj->name.empty() && obj->name != "Scene Root") {
+            nextGroupBlockIndex = blockIndex;
+            nextGroupName = obj->name;
+        }
+
         for (const auto& childRef : node->children) {
             auto child = childRef.getReference(file);
             if (child) {
                 traverseNode(file, child, childRef.value, currentTransform, outScene, &nodeInfo, visitedObjects,
+                             nextGroupBlockIndex, nextGroupName,
                              texturePath, embeddedPixelDataIndex,
                              glowTexturePath, glowEmbeddedPixelDataIndex,
                              isHiddenByFlag, hasTexturingOrShaderLighting,
-                             alphaProperty, zbufferProperty);
+                             alphaProperty, zbufferProperty, materialProperty);
             }
         }
     }
@@ -438,11 +487,13 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
             }
 
             bool hasVertColors = triData->hasVertexColors && !triData->vertexColors.empty();
-            uploadMeshToGPU(triShape->name, vertices, indices, currentTransform,
+            uploadMeshToGPU(triShape->name, blockIndex, objectGroupBlockIndex, objectGroupName,
+                            vertices, indices, currentTransform,
                             texturePath, embeddedPixelDataIndex,
                             glowTexturePath, glowEmbeddedPixelDataIndex,
                             isHidden, isHiddenByFlag, isHiddenByMissingProperty,
-                            alphaProperty.get(), zbufferProperty.get(), hasVertColors, outScene);
+                            alphaProperty.get(), zbufferProperty.get(), materialProperty.get(),
+                            hasVertColors, outScene);
         }
     }
     else if (auto meshObj = dynamic_cast<NiMesh*>(obj)) {
@@ -673,11 +724,13 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                 }
             }
 
-            uploadMeshToGPU(meshObj->name, vertices, indices, currentTransform,
+            uploadMeshToGPU(meshObj->name, blockIndex, objectGroupBlockIndex, objectGroupName,
+                            vertices, indices, currentTransform,
                             texturePath, embeddedPixelDataIndex,
                             glowTexturePath, glowEmbeddedPixelDataIndex,
                             isHidden, isHiddenByFlag, isHiddenByMissingProperty,
-                            alphaProperty.get(), zbufferProperty.get(), hasVertColors, outScene);
+                            alphaProperty.get(), zbufferProperty.get(), materialProperty.get(),
+                            hasVertColors, outScene);
         }
     }
     else {
@@ -819,11 +872,12 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
             };
             std::vector<uint32_t> indices = { 0, 1, 2, 0, 2, 3 };
 
-            uploadMeshToGPU("Texture_Preview", vertices, indices, glm::mat4(1.0f),
+            uploadMeshToGPU("Texture_Preview", embeddedPixelDataIndex, embeddedPixelDataIndex, "Texture_Preview",
+                            vertices, indices, glm::mat4(1.0f),
                             "", embeddedPixelDataIndex,
                             "", -1,
                             false, false, false,
-                            nullptr, nullptr, false, scene);
+                            nullptr, nullptr, nullptr, false, scene);
 
             scene.minBound = glm::vec3(-50.0f, -50.0f, -1.0f);
             scene.maxBound = glm::vec3( 50.0f,  50.0f,  1.0f);

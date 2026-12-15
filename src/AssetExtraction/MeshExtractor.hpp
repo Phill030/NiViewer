@@ -13,6 +13,7 @@ struct NiNode;
 
 struct NiAlphaProperty;
 struct NiZBufferProperty;
+struct NiMaterialProperty;
 
 #include "Core/SceneTypes.hpp"
 
@@ -24,6 +25,9 @@ public:
 private:
     static glm::mat4 getLocalTransform(const NiAvObject& avObj);
     static void uploadMeshToGPU(const std::string& name,
+                                int blockIndex,
+                                int objectGroupBlockIndex,
+                                const std::string& objectGroupName,
                                 const std::vector<Vertex>& vertices,
                                 const std::vector<uint32_t>& indices,
                                 const glm::mat4& worldTransform,
@@ -36,11 +40,14 @@ private:
                                 bool hiddenByMissingProperty,
                                 const NiAlphaProperty* alphaProp,
                                 const NiZBufferProperty* zbufProp,
+                                const NiMaterialProperty* matProp,
                                 bool hasVertexColors,
                                 SceneData& outScene);
     static void traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, const glm::mat4& parentTransform,
                              SceneData& outScene, SceneNodeInfo* parentNodeInfo,
                              std::unordered_set<const NiAvObject*>& visitedObjects,
+                             int objectGroupBlockIndex = -1,
+                             const std::string& objectGroupName = "",
                              const std::string& parentTexturePath = "",
                              int parentEmbeddedPixelDataIndex = -1,
                              const std::string& parentGlowTexturePath = "",
@@ -48,5 +55,6 @@ private:
                              bool parentHidden = false,
                              bool parentHasTexturingOrShaderLighting = false,
                              std::shared_ptr<NiAlphaProperty> parentAlphaProperty = nullptr,
-                             std::shared_ptr<NiZBufferProperty> parentZBufferProperty = nullptr);
+                             std::shared_ptr<NiZBufferProperty> parentZBufferProperty = nullptr,
+                             std::shared_ptr<NiMaterialProperty> parentMaterialProperty = nullptr);
 };

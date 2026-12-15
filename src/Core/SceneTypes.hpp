@@ -2,6 +2,7 @@
 #include <glad/gl.h>
 #include <glm/glm.hpp>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 struct Vertex
@@ -15,11 +16,16 @@ struct Vertex
 struct RenderableMesh
 {
     std::string name;
+    int blockIndex = -1;
+    int objectGroupBlockIndex = -1;
+    std::string objectGroupName;
     GLuint vao = 0;
     GLuint vbo = 0;
     GLuint ebo = 0;
     unsigned int indexCount = 0;
     unsigned int vertexCount = 0;
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
     glm::mat4 transform = glm::mat4(1.0f);
     glm::mat3 normalMatrix = glm::mat3(1.0f);
     glm::vec3 baseColor = glm::vec3(0.75f, 0.78f, 0.82f);
@@ -60,6 +66,15 @@ struct RenderableMesh
     bool depthWrite = true;
     GLenum depthFunc = 0x0203; // GL_LEQUAL
 
+    // Material traits (from NiMaterialProperty)
+    bool hasMaterial = false;
+    glm::vec3 ambientColor{ 0.35f, 0.35f, 0.35f };
+    glm::vec3 diffuseColor{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 specularColor{ 0.0f, 0.0f, 0.0f };
+    glm::vec3 emissiveColor{ 0.0f, 0.0f, 0.0f };
+    float glossiness = 10.0f;
+    float materialAlpha = 1.0f;
+
     // Cached UI strings
     std::string textureFilename;
     std::string hiddenTag;
@@ -71,6 +86,11 @@ struct RenderableMesh
         if (ebo != 0) { glDeleteBuffers(1, &ebo); ebo = 0; }
         indexCount = 0;
         vertexCount = 0;
+        vertices.clear();
+        indices.clear();
+        blockIndex = -1;
+        objectGroupBlockIndex = -1;
+        objectGroupName.clear();
         texturePath.clear();
         textureFilename.clear();
         glowTexturePath.clear();
@@ -94,6 +114,13 @@ struct RenderableMesh
         depthTest = true;
         depthWrite = true;
         depthFunc = 0x0203;
+        hasMaterial = false;
+        ambientColor = glm::vec3(0.35f);
+        diffuseColor = glm::vec3(1.0f);
+        specularColor = glm::vec3(0.0f);
+        emissiveColor = glm::vec3(0.0f);
+        glossiness = 10.0f;
+        materialAlpha = 1.0f;
     }
 };
 
@@ -118,6 +145,30 @@ struct NifBlockEntry
     uint32_t sizeBytes = 0;
 };
 
+struct SelectionState
+{
+    int primaryMeshIndex = -1;
+    int groupBlockIndex = -1;
+    bool selectWholeGroup = true;
+    std::string label;
+    std::vector<int> meshIndices;
+    glm::vec3 worldMin{ 1e9f };
+    glm::vec3 worldMax{ -1e9f };
+    bool hasValidBounds = false;
+
+    bool hasSelection() const { return !meshIndices.empty(); }
+
+    void clear() {
+        primaryMeshIndex = -1;
+        groupBlockIndex = -1;
+        label.clear();
+        meshIndices.clear();
+        worldMin = glm::vec3(1e9f);
+        worldMax = glm::vec3(-1e9f);
+        hasValidBounds = false;
+    }
+};
+
 struct SceneData
 {
     std::vector<RenderableMesh> meshes;
@@ -127,6 +178,7 @@ struct SceneData
     glm::vec3 visibleMaxBound{ -1e9f, -1e9f, -1e9f };
     std::vector<SceneNodeInfo> rootNodes;
     std::vector<NifBlockEntry> allBlocks;
+    SelectionState selection;
     unsigned int totalTriangles = 0;
     unsigned int totalVertices = 0;
     size_t hiddenMeshCount = 0;
@@ -139,6 +191,7 @@ struct SceneData
         meshes.clear();
         rootNodes.clear();
         allBlocks.clear();
+        selection.clear();
         minBound = glm::vec3(1e9f);
         maxBound = glm::vec3(-1e9f);
         visibleMinBound = glm::vec3(1e9f);
@@ -147,6 +200,91 @@ struct SceneData
         totalVertices = 0;
         hiddenMeshCount = 0;
         ++version;
+    }
+
+    void selectMesh(int meshIdx, bool wholeGroup = true) {
+        selection.clear();
+        if (meshIdx < 0 || meshIdx >= static_cast<int>(meshes.size())) return;
+
+        const auto& primary = meshes[meshIdx];
+        selection.primaryMeshIndex = meshIdx;
+        selection.groupBlockIndex = primary.objectGroupBlockIndex;
+        selection.selectWholeGroup = wholeGroup;
+
+        if (wholeGroup && primary.objectGroupBlockIndex >= 0) {
+            for (int i = 0; i < static_cast<int>(meshes.size()); ++i) {
+                if (meshes[i].objectGroupBlockIndex == primary.objectGroupBlockIndex) {
+                    selection.meshIndices.push_back(i);
+                }
+            }
+            selection.label = primary.objectGroupName.empty() ? primary.name : primary.objectGroupName;
+        }
+        else {
+            selection.meshIndices.push_back(meshIdx);
+            selection.label = primary.name;
+        }
+
+        for (int idx : selection.meshIndices) {
+            const auto& m = meshes[idx];
+            if (m.hasValidBounds) {
+                selection.worldMin = glm::min(selection.worldMin, m.worldMin);
+                selection.worldMax = glm::max(selection.worldMax, m.worldMax);
+                selection.hasValidBounds = true;
+            }
+        }
+    }
+
+    size_t getGroupMeshCount(int groupBlockIdx) const {
+        if (groupBlockIdx < 0) return 0;
+        size_t count = 0;
+        for (const auto& m : meshes) {
+            if (m.objectGroupBlockIndex == groupBlockIdx) ++count;
+        }
+        return count;
+    }
+
+    static void collectSubtreeBlockIndices(const SceneNodeInfo& node, std::unordered_set<int>& outBlocks) {
+        if (node.blockIndex >= 0) {
+            outBlocks.insert(node.blockIndex);
+        }
+        for (const auto& child : node.children) {
+            collectSubtreeBlockIndices(child, outBlocks);
+        }
+    }
+
+    std::vector<int> getSubtreeMeshIndices(const SceneNodeInfo& node) const {
+        std::unordered_set<int> subtreeBlocks;
+        collectSubtreeBlockIndices(node, subtreeBlocks);
+        std::vector<int> result;
+        if (subtreeBlocks.empty()) return result;
+        for (int i = 0; i < static_cast<int>(meshes.size()); ++i) {
+            if (subtreeBlocks.count(meshes[i].blockIndex)) {
+                result.push_back(i);
+            }
+        }
+        return result;
+    }
+
+    bool selectSubtree(const SceneNodeInfo& node) {
+        std::vector<int> indices = getSubtreeMeshIndices(node);
+        selection.clear();
+        if (indices.empty()) return false;
+
+        selection.primaryMeshIndex = indices[0];
+        selection.groupBlockIndex = node.blockIndex;
+        selection.selectWholeGroup = (indices.size() > 1);
+        selection.label = node.name.empty() ? meshes[indices[0]].name : node.name;
+        selection.meshIndices = std::move(indices);
+
+        for (int idx : selection.meshIndices) {
+            const auto& m = meshes[idx];
+            if (m.hasValidBounds) {
+                selection.worldMin = glm::min(selection.worldMin, m.worldMin);
+                selection.worldMax = glm::max(selection.worldMax, m.worldMax);
+                selection.hasValidBounds = true;
+            }
+        }
+        return true;
     }
 
     glm::vec3 getEffectiveMinBound() const {
