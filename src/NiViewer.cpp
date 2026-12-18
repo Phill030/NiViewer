@@ -275,21 +275,9 @@ int main(int argc, char** argv) {
             textureManager.clear();
             sceneData = MeshExtractor::extractScene(file);
 
-            // Bind textures from NiPixelData (embedded or external texture NIF)
+            // Bind textures from NiPixelData / NiPersistentSrcTextureRendererData (embedded or parallel external texture NIFs)
             std::string modelDir = fs::path(resolvedPath).parent_path().string();
-            for (auto& mesh : sceneData.meshes) {
-                if (mesh.hasTexture) {
-                    mesh.textureId = textureManager.getOrCreateTexture(
-                        file, mesh.texturePath, mesh.embeddedPixelDataIndex, ui.getCustomTextureDir(), modelDir
-                    );
-                }
-
-                if (mesh.hasGlowTexture) {
-                    mesh.glowTextureId = textureManager.getOrCreateTexture(
-                        file, mesh.glowTexturePath, mesh.glowEmbeddedPixelDataIndex, ui.getCustomTextureDir(), modelDir
-                    );
-                }
-            }
+            textureManager.loadSceneTextures(file, sceneData, ui.getCustomTextureDir(), modelDir);
 
             camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound(), renderSettings.rotateZtoY);
             currentFilePath = resolvedPath;
@@ -309,19 +297,9 @@ int main(int argc, char** argv) {
         try {
             NiFile file(currentFilePath);
             textureManager.clear();
+            textureManager.invalidateDirectoryIndex();
             std::string modelDir = fs::path(currentFilePath).parent_path().string();
-            for (auto& mesh : sceneData.meshes) {
-                if (mesh.hasTexture) {
-                    mesh.textureId = textureManager.getOrCreateTexture(
-                        file, mesh.texturePath, mesh.embeddedPixelDataIndex, ui.getCustomTextureDir(), modelDir
-                    );
-                }
-                if (mesh.hasGlowTexture) {
-                    mesh.glowTextureId = textureManager.getOrCreateTexture(
-                        file, mesh.glowTexturePath, mesh.glowEmbeddedPixelDataIndex, ui.getCustomTextureDir(), modelDir
-                    );
-                }
-            }
+            textureManager.loadSceneTextures(file, sceneData, ui.getCustomTextureDir(), modelDir);
         }
         catch (const std::exception& e) {
             std::cerr << "Failed to reload textures: " << e.what() << "\n";

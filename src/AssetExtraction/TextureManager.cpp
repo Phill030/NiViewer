@@ -1,11 +1,17 @@
 #include "TextureManager.hpp"
 #include "Core/NiFile.hpp"
+#include "Core/SceneTypes.hpp"
 #include "Blocks/Data/NiPixelData.hpp"
 #include "Blocks/Data/NiPersistentSrcTextureRendererData.hpp"
 
 #include <iostream>
 #include <filesystem>
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <thread>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -70,6 +76,19 @@ void TextureManager::init() {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
+
+    GLfloat aniso = 1.0f;
+    glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &aniso);
+    maxAnisotropy = std::min(std::max(aniso, 1.0f), 8.0f);
+}
+
+void TextureManager::invalidateDirectoryIndex() {
+    dirIndexBuilt = false;
+    indexedModelDir.clear();
+    indexedCustomDir.clear();
+    indexedSearchDirs.clear();
+    fileByNameLower.clear();
+    fileByStemLower.clear();
 }
 
 void TextureManager::clear() {
@@ -90,41 +109,59 @@ void TextureManager::clear() {
     missingTextures.clear();
 }
 
-std::string TextureManager::resolveTextureFile(const std::string& rawPath,
-                                               const std::string& modelDir,
-                                               const std::string& customDir) {
-    if (rawPath.empty()) return "";
+static std::string toLowerCopy(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
 
-    // Also check if rawPath directly exists
-    if (fs::exists(rawPath)) return rawPath;
+static bool isSupportedTextureExtLower(std::string_view ext) {
+    return ext == ".nif" || ext == ".dds" || ext == ".tga" || ext == ".png";
+}
 
-    std::string filename = fs::path(rawPath).filename().string();
-    std::string stemNif = fs::path(filename).stem().string() + ".nif";
-    std::string stemDds = fs::path(filename).stem().string() + ".dds";
-    std::string stemTga = fs::path(filename).stem().string() + ".tga";
-    std::string stemPng = fs::path(filename).stem().string() + ".png";
+void TextureManager::ensureDirectoryIndex(const std::string& modelDir, const std::string& customDir) {
+    if (dirIndexBuilt && indexedModelDir == modelDir && indexedCustomDir == customDir) {
+        return;
+    }
 
-    std::vector<fs::path> searchDirs;
+    indexedModelDir = modelDir;
+    indexedCustomDir = customDir;
+    indexedSearchDirs.clear();
+    fileByNameLower.clear();
+    fileByStemLower.clear();
+
+    std::unordered_set<std::string> visitedDirs;
+    auto addCandidateDir = [&](const fs::path& dir) {
+        if (dir.empty()) return;
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) return;
+        std::string norm = toLowerCopy(dir.lexically_normal().string());
+        if (visitedDirs.insert(norm).second) {
+            indexedSearchDirs.push_back(dir.string());
+        }
+    };
+
+    // High-priority: model directory & its parents' Textures folders
     if (!modelDir.empty()) {
         fs::path curr(modelDir);
         for (int depth = 0; depth < 5 && !curr.empty() && curr != curr.parent_path(); ++depth) {
-            searchDirs.push_back(curr);
-            searchDirs.push_back(curr / "Textures");
-            searchDirs.push_back(curr / "textures");
+            addCandidateDir(curr);
+            addCandidateDir(curr / "Textures");
+            addCandidateDir(curr / "textures");
 
-            // Direct sibling directories
-            try {
-                if (fs::exists(curr) && fs::is_directory(curr)) {
-                    for (const auto& entry : fs::directory_iterator(curr)) {
-                        if (entry.is_directory()) {
-                            searchDirs.push_back(entry.path());
-                            searchDirs.push_back(entry.path() / "Textures");
-                            searchDirs.push_back(entry.path() / "textures");
-                        }
-                    }
+            std::error_code ec;
+            for (const auto& entry : fs::directory_iterator(curr, fs::directory_options::skip_permission_denied, ec)) {
+                if (ec) break;
+                if (entry.is_directory(ec)) {
+                    const fs::path& p = entry.path();
+                    addCandidateDir(p);
+                    addCandidateDir(p / "Textures");
+                    addCandidateDir(p / "textures");
                 }
             }
-            catch (...) {}
 
             curr = curr.parent_path();
         }
@@ -132,51 +169,82 @@ std::string TextureManager::resolveTextureFile(const std::string& rawPath,
 
     if (!customDir.empty()) {
         fs::path cPath(customDir);
-        searchDirs.push_back(cPath);
-        searchDirs.push_back(cPath / "Textures");
-        searchDirs.push_back(cPath / "textures");
-        try {
-            if (fs::exists(cPath) && fs::is_directory(cPath)) {
-                for (const auto& entry : fs::directory_iterator(cPath)) {
-                    if (entry.is_directory()) {
-                        searchDirs.push_back(entry.path());
-                        searchDirs.push_back(entry.path() / "Textures");
-                        searchDirs.push_back(entry.path() / "textures");
-                    }
+        addCandidateDir(cPath);
+        addCandidateDir(cPath / "Textures");
+        addCandidateDir(cPath / "textures");
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(cPath, fs::directory_options::skip_permission_denied, ec)) {
+            if (ec) break;
+            if (entry.is_directory(ec)) {
+                const fs::path& p = entry.path();
+                addCandidateDir(p);
+                addCandidateDir(p / "Textures");
+                addCandidateDir(p / "textures");
+            }
+        }
+    }
+
+    addCandidateDir(".");
+    addCandidateDir("Textures");
+    addCandidateDir("textures");
+    addCandidateDir("data");
+    addCandidateDir("data/Textures");
+    addCandidateDir("tests/data");
+    addCandidateDir("../data");
+    addCandidateDir("../../data");
+
+    // Scan each unique existing directory ONCE and index texture filenames/stems
+    fileByNameLower.reserve(4096);
+    fileByStemLower.reserve(4096);
+    for (const auto& dirStr : indexedSearchDirs) {
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(dirStr, fs::directory_options::skip_permission_denied, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec)) continue;
+            const fs::path& p = entry.path();
+            std::string ext = toLowerCopy(p.extension().string());
+            if (!isSupportedTextureExtLower(ext)) continue;
+
+            std::string fullPath = p.string();
+            std::string nameLower = toLowerCopy(p.filename().string());
+            fileByNameLower.emplace(nameLower, fullPath);
+
+            std::string stemLower = toLowerCopy(p.stem().string());
+            auto it = fileByStemLower.find(stemLower);
+            if (it == fileByStemLower.end()) {
+                fileByStemLower.emplace(stemLower, fullPath);
+            }
+            else if (ext == ".nif") {
+                // Prefer .nif over other formats if existing entry is not .nif
+                if (toLowerCopy(fs::path(it->second).extension().string()) != ".nif") {
+                    it->second = fullPath;
                 }
             }
         }
-        catch (...) {}
     }
 
-    searchDirs.push_back(".");
-    searchDirs.push_back("Textures");
-    searchDirs.push_back("textures");
-    searchDirs.push_back("data");
-    searchDirs.push_back("data/Textures");
-    searchDirs.push_back("tests/data");
-    searchDirs.push_back("../data");
-    searchDirs.push_back("../../data");
+    dirIndexBuilt = true;
+}
 
-    // Check in each directory for filename, rawPath, or alternate extensions
-    for (const auto& dir : searchDirs) {
-        fs::path p = dir / filename;
-        if (fs::exists(p)) return p.string();
+std::string TextureManager::resolveTextureFile(const std::string& rawPath,
+                                               const std::string& modelDir,
+                                               const std::string& customDir) {
+    if (rawPath.empty()) return "";
 
-        fs::path pRaw = dir / rawPath;
-        if (fs::exists(pRaw)) return pRaw.string();
+    std::error_code ec;
+    if (fs::is_regular_file(rawPath, ec)) return rawPath;
 
-        fs::path pNif = dir / stemNif;
-        if (fs::exists(pNif)) return pNif.string();
+    ensureDirectoryIndex(modelDir, customDir);
 
-        fs::path pDds = dir / stemDds;
-        if (fs::exists(pDds)) return pDds.string();
+    fs::path rawP(rawPath);
+    std::string nameLower = toLowerCopy(rawP.filename().string());
+    if (auto it = fileByNameLower.find(nameLower); it != fileByNameLower.end()) {
+        return it->second;
+    }
 
-        fs::path pTga = dir / stemTga;
-        if (fs::exists(pTga)) return pTga.string();
-
-        fs::path pPng = dir / stemPng;
-        if (fs::exists(pPng)) return pPng.string();
+    std::string stemLower = toLowerCopy(rawP.stem().string());
+    if (auto it = fileByStemLower.find(stemLower); it != fileByStemLower.end()) {
+        return it->second;
     }
 
     return "";
@@ -185,7 +253,8 @@ std::string TextureManager::resolveTextureFile(const std::string& rawPath,
 static GLuint uploadRawPixelDataToGL(PixelFormat pixelFormat,
                                      uint32_t numMipMaps,
                                      const std::vector<MipMap>& mipMaps,
-                                     const std::vector<uint8_t>& pixelData) {
+                                     const std::vector<uint8_t>& pixelData,
+                                     GLfloat maxAniso) {
     if (mipMaps.empty() || pixelData.empty()) {
         return 0;
     }
@@ -198,11 +267,8 @@ static GLuint uploadRawPixelDataToGL(PixelFormat pixelFormat,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    // Anisotropic filtering if supported
-    GLfloat maxAniso = 1.0f;
-    glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxAniso);
     if (maxAniso > 1.0f) {
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(maxAniso, 8.0f));
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
     }
 
     uint32_t levelsUploaded = 0;
@@ -289,11 +355,171 @@ static GLuint uploadRawPixelDataToGL(PixelFormat pixelFormat,
 }
 
 GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
-    return uploadRawPixelDataToGL(pixelData.pixelFormat, pixelData.numMipMaps, pixelData.mipMaps, pixelData.pixelData);
+    return uploadRawPixelDataToGL(pixelData.pixelFormat, pixelData.numMipMaps, pixelData.mipMaps, pixelData.pixelData, maxAnisotropy);
 }
 
 GLuint TextureManager::loadFromPixelData(const NiPixelData& pixelData) {
     return uploadPixelDataToGL(pixelData);
+}
+
+void TextureManager::loadSceneTextures(NiFile& currentFile,
+                                       SceneData& scene,
+                                       const std::string& customTextureDir,
+                                       const std::string& modelDirectory) {
+    auto tStart = std::chrono::steady_clock::now();
+    ensureDirectoryIndex(modelDirectory, customTextureDir);
+
+    struct PendingExternalJob
+    {
+        std::string resolvedPath;
+        std::vector<std::string> rawAliases;
+        PixelFormat pixelFormat = PixelFormat::PX_FMT_UNKNOWN;
+        uint32_t numMipMaps = 0;
+        std::vector<MipMap> mipMaps;
+        std::vector<uint8_t> pixelData;
+        bool ok = false;
+    };
+
+    std::vector<PendingExternalJob> jobs;
+    std::unordered_map<std::string, size_t> resolvedToJobIdx;
+
+    auto registerExternalIfNeeded = [&](const std::string& rawPath, int embeddedIdx) {
+        if (embeddedIdx >= 0 && embeddedIdx < static_cast<int>(currentFile.blocks.size())) {
+            // Will be resolved from embedded block directly
+            return;
+        }
+        if (rawPath.empty()) return;
+        if (textureCache.find(rawPath) != textureCache.end()) return;
+
+        std::string resolved = resolveTextureFile(rawPath, modelDirectory, customTextureDir);
+        if (resolved.empty()) {
+            if (std::find(missingTextures.begin(), missingTextures.end(), rawPath) == missingTextures.end()) {
+                missingTextures.push_back(rawPath);
+            }
+            textureCache[rawPath] = 0;
+            return;
+        }
+
+        auto resCacheIt = textureCache.find(resolved);
+        if (resCacheIt != textureCache.end()) {
+            textureCache[rawPath] = resCacheIt->second;
+            return;
+        }
+
+        auto jobIt = resolvedToJobIdx.find(resolved);
+        if (jobIt != resolvedToJobIdx.end()) {
+            jobs[jobIt->second].rawAliases.push_back(rawPath);
+        }
+        else {
+            size_t idx = jobs.size();
+            resolvedToJobIdx[resolved] = idx;
+            PendingExternalJob job;
+            job.resolvedPath = resolved;
+            job.rawAliases.push_back(rawPath);
+            jobs.push_back(std::move(job));
+        }
+    };
+
+    // 1. Collect all unique external texture files to parse
+    for (const auto& mesh : scene.meshes) {
+        if (mesh.hasTexture) {
+            registerExternalIfNeeded(mesh.texturePath, mesh.embeddedPixelDataIndex);
+        }
+        if (mesh.hasGlowTexture) {
+            registerExternalIfNeeded(mesh.glowTexturePath, mesh.glowEmbeddedPixelDataIndex);
+        }
+    }
+
+    // 2. Parse all unique external texture NIFs in parallel on worker threads
+    if (!jobs.empty()) {
+        unsigned int hwThreads = std::thread::hardware_concurrency();
+        unsigned int workerCount = std::min<unsigned int>(static_cast<unsigned int>(jobs.size()),
+                                                          std::max<unsigned int>(1u, hwThreads));
+        std::atomic<size_t> nextJob{ 0 };
+
+        auto workerFn = [&]() {
+            while (true) {
+                size_t idx = nextJob.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= jobs.size()) break;
+                auto& job = jobs[idx];
+                try {
+                    NiFile texNif(job.resolvedPath);
+                    for (const auto& block : texNif.blocks) {
+                        if (auto pxData = std::dynamic_pointer_cast<NiPixelData>(block)) {
+                            job.pixelFormat = pxData->pixelFormat;
+                            job.numMipMaps = pxData->numMipMaps;
+                            job.mipMaps = std::move(pxData->mipMaps);
+                            job.pixelData = std::move(pxData->pixelData);
+                            job.ok = !job.mipMaps.empty() && !job.pixelData.empty();
+                            if (job.ok) break;
+                        }
+                        else if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(block)) {
+                            job.pixelFormat = pTex->pixelFormat;
+                            job.numMipMaps = pTex->numMipMaps;
+                            job.mipMaps = std::move(pTex->mipMaps);
+                            job.pixelData = std::move(pTex->pixelData);
+                            job.ok = !job.mipMaps.empty() && !job.pixelData.empty();
+                            if (job.ok) break;
+                        }
+                    }
+                }
+                catch (...) {
+                    job.ok = false;
+                }
+            }
+        };
+
+        if (workerCount <= 1) {
+            workerFn();
+        }
+        else {
+            std::vector<std::thread> threads;
+            threads.reserve(workerCount);
+            for (unsigned int t = 0; t < workerCount; ++t) {
+                threads.emplace_back(workerFn);
+            }
+            for (auto& th : threads) {
+                th.join();
+            }
+        }
+
+        // 3. Upload decoded textures to OpenGL on the main thread
+        for (auto& job : jobs) {
+            GLuint texId = 0;
+            if (job.ok) {
+                texId = uploadRawPixelDataToGL(job.pixelFormat, job.numMipMaps, job.mipMaps, job.pixelData, maxAnisotropy);
+            }
+            textureCache[job.resolvedPath] = texId;
+            for (const auto& alias : job.rawAliases) {
+                textureCache[alias] = texId;
+            }
+            if (texId != 0) {
+                LoadedTextureInfo info;
+                info.texId = texId;
+                info.name = fs::path(job.resolvedPath).filename().string();
+                info.sourcePath = job.resolvedPath;
+                if (!job.mipMaps.empty()) {
+                    info.width = static_cast<int>(job.mipMaps[0].width);
+                    info.height = static_cast<int>(job.mipMaps[0].height);
+                }
+                loadedTextures.push_back(std::move(info));
+            }
+        }
+    }
+
+    // 4. Bind all mesh textures (embedded + cached external)
+    for (auto& mesh : scene.meshes) {
+        if (mesh.hasTexture) {
+            mesh.textureId = getOrCreateTexture(currentFile, mesh.texturePath, mesh.embeddedPixelDataIndex, customTextureDir, modelDirectory);
+        }
+        if (mesh.hasGlowTexture) {
+            mesh.glowTextureId = getOrCreateTexture(currentFile, mesh.glowTexturePath, mesh.glowEmbeddedPixelDataIndex, customTextureDir, modelDirectory);
+        }
+    }
+
+    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tStart).count();
+    std::cout << "Loaded " << loadedTextures.size() << " textures (" << missingTextures.size()
+              << " missing) in " << elapsedMs << " ms.\n";
 }
 
 GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
@@ -326,7 +552,7 @@ GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
             }
         }
         else if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(currentFile.blocks[embeddedPixelDataIndex])) {
-            GLuint texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData);
+            GLuint texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData, maxAnisotropy);
             if (texId != 0) {
                 embeddedCache[embeddedPixelDataIndex] = texId;
                 LoadedTextureInfo info;
@@ -383,7 +609,7 @@ GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
                 }
             }
             else if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(block)) {
-                texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData);
+                texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData, maxAnisotropy);
                 if (!pTex->mipMaps.empty()) {
                     w = static_cast<int>(pTex->mipMaps[0].width);
                     h = static_cast<int>(pTex->mipMaps[0].height);

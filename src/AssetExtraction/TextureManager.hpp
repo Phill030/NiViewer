@@ -7,6 +7,7 @@
 
 class NiFile;
 struct NiPixelData;
+struct SceneData;
 
 struct LoadedTextureInfo
 {
@@ -25,8 +26,14 @@ public:
 
     void init();
     void clear();
+    void invalidateDirectoryIndex();
 
     GLuint loadFromPixelData(const NiPixelData& pixelData);
+
+    void loadSceneTextures(NiFile& currentFile,
+                           SceneData& scene,
+                           const std::string& customTextureDir,
+                           const std::string& modelDirectory);
 
     GLuint getOrCreateTexture(NiFile& currentFile,
                               const std::string& texturePath,
@@ -45,11 +52,22 @@ public:
 private:
     GLuint defaultWhiteTexture = 0;
     GLuint defaultCheckerTexture = 0;
+    GLfloat maxAnisotropy = 1.0f;
 
     std::unordered_map<std::string, GLuint> textureCache;
     std::unordered_map<int, GLuint> embeddedCache;
     std::vector<LoadedTextureInfo> loadedTextures;
     std::vector<std::string> missingTextures;
+
+    // Cached directory filename index for O(1) texture path resolution
+    bool dirIndexBuilt = false;
+    std::string indexedModelDir;
+    std::string indexedCustomDir;
+    std::vector<std::string> indexedSearchDirs;
+    std::unordered_map<std::string, std::string> fileByNameLower;
+    std::unordered_map<std::string, std::string> fileByStemLower;
+
+    void ensureDirectoryIndex(const std::string& modelDir, const std::string& customDir);
 
     std::string resolveTextureFile(const std::string& rawPath,
                                    const std::string& modelDir,
