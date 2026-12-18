@@ -3,6 +3,7 @@
 #include "Core/SceneTypes.hpp"
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 class SceneHierarchyView : public IViewerWindow
@@ -17,6 +18,9 @@ private:
     std::vector<int> m_filteredMeshIndices;
     uint64_t m_cachedSceneVersion = UINT64_MAX;
     bool m_meshFilterDirty = true;
+
+    int m_scrollTargetBlockIndex = -1;
+    std::unordered_set<int> m_expandAncestorBlocks;
 
     void renderTreeNode(const SceneNodeInfo& node, ViewerContext& ctx);
     void renderMeshList(ViewerContext& ctx);

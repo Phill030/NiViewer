@@ -33,6 +33,21 @@ const char* getNodeTypeIcon(const std::string& typeName) {
     if (typeName == "NiNode" || typeName.find("Node") != std::string::npos) return ICON_FA_FOLDER;
     return ICON_FA_CIRCLE_DOT;
 }
+
+bool findAncestorPath(const SceneNodeInfo& node, int targetBlockIndex, std::unordered_set<int>& outAncestors) {
+    if (node.blockIndex == targetBlockIndex) {
+        return true;
+    }
+    for (const auto& child : node.children) {
+        if (findAncestorPath(child, targetBlockIndex, outAncestors)) {
+            if (node.blockIndex >= 0) {
+                outAncestors.insert(node.blockIndex);
+            }
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
 void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext& ctx) {
@@ -83,9 +98,18 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext
         textColor = ImVec4(0.95f, 0.95f, 0.97f, 1.0f);
     }
 
+    if (m_scrollTargetBlockIndex >= 0 && node.blockIndex >= 0 &&
+        m_expandAncestorBlocks.count(node.blockIndex) > 0) {
+        ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+    }
+
     ImGui::PushStyleColor(ImGuiCol_Text, textColor);
     bool nodeOpen = ImGui::TreeNodeEx(labelBuf, flags);
     ImGui::PopStyleColor();
+
+    if (m_scrollTargetBlockIndex >= 0 && node.blockIndex == m_scrollTargetBlockIndex) {
+        ImGui::SetScrollHereY(0.5f);
+    }
 
     // Subtle right-aligned block ID tag if space permits
     if (node.blockIndex >= 0) {
@@ -333,6 +357,37 @@ void SceneHierarchyView::renderMeshList(ViewerContext& ctx) {
 void SceneHierarchyView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
     (void)layoutCond;
     if (ImGui::Begin(getTitle(), openPtr())) {
+        // If an object was clicked in the 3D viewport, expand its ancestor chain and scroll to it
+        m_scrollTargetBlockIndex = -1;
+        m_expandAncestorBlocks.clear();
+        if (ctx.sceneData.selection.scrollToSelectionInTree && ctx.sceneData.selection.hasSelection()) {
+            int targetBlock = ctx.sceneData.selection.groupBlockIndex;
+            bool found = false;
+            if (targetBlock >= 0) {
+                for (const auto& root : ctx.sceneData.rootNodes) {
+                    if (findAncestorPath(root, targetBlock, m_expandAncestorBlocks)) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found && ctx.sceneData.selection.primaryMeshIndex >= 0 &&
+                ctx.sceneData.selection.primaryMeshIndex < static_cast<int>(ctx.sceneData.meshes.size())) {
+                targetBlock = ctx.sceneData.meshes[ctx.sceneData.selection.primaryMeshIndex].blockIndex;
+                for (const auto& root : ctx.sceneData.rootNodes) {
+                    if (findAncestorPath(root, targetBlock, m_expandAncestorBlocks)) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (found) {
+                m_scrollTargetBlockIndex = targetBlock;
+                ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+            }
+            ctx.sceneData.selection.scrollToSelectionInTree = false;
+        }
+
         if (ImGui::CollapsingHeader("Node Tree", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (ctx.sceneData.rootNodes.empty()) {
                 ImGui::TextDisabled("No root nodes found.");
@@ -343,6 +398,9 @@ void SceneHierarchyView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                 }
             }
         }
+
+        m_scrollTargetBlockIndex = -1;
+        m_expandAncestorBlocks.clear();
 
         if (ImGui::CollapsingHeader("Meshes List", ImGuiTreeNodeFlags_DefaultOpen)) {
             renderMeshList(ctx);

@@ -183,6 +183,7 @@ struct SelectionState
     glm::vec3 worldMin{ 1e9f };
     glm::vec3 worldMax{ -1e9f };
     bool hasValidBounds = false;
+    bool scrollToSelectionInTree = false;
 
     bool hasSelection() const { return !meshIndices.empty(); }
 
@@ -194,6 +195,7 @@ struct SelectionState
         worldMin = glm::vec3(1e9f);
         worldMax = glm::vec3(-1e9f);
         hasValidBounds = false;
+        scrollToSelectionInTree = false;
     }
 };
 
@@ -239,7 +241,7 @@ struct SceneData
         ++version;
     }
 
-    void selectMesh(int meshIdx, bool wholeGroup = true) {
+    void selectMesh(int meshIdx, bool wholeGroup = true, bool scrollInTree = false) {
         selection.clear();
         if (meshIdx < 0 || meshIdx >= static_cast<int>(meshes.size())) return;
 
@@ -247,6 +249,7 @@ struct SceneData
         selection.primaryMeshIndex = meshIdx;
         selection.groupBlockIndex = primary.objectGroupBlockIndex;
         selection.selectWholeGroup = wholeGroup;
+        selection.scrollToSelectionInTree = scrollInTree;
 
         if (wholeGroup && primary.objectGroupBlockIndex >= 0) {
             for (int i = 0; i < static_cast<int>(meshes.size()); ++i) {

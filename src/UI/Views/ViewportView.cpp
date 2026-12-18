@@ -66,7 +66,7 @@ void ViewportView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
         if (dragDistSq < 16.0f) {
             int hitMesh = pickAtCursor();
             if (hitMesh >= 0) {
-                ctx.sceneData.selectMesh(hitMesh, true);
+                ctx.sceneData.selectMesh(hitMesh, true, true);
             }
             else {
                 ctx.sceneData.selection.clear();
@@ -85,7 +85,7 @@ void ViewportView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                 const auto& selIndices = ctx.sceneData.selection.meshIndices;
                 bool alreadySelected = std::find(selIndices.begin(), selIndices.end(), hitMesh) != selIndices.end();
                 if (!alreadySelected) {
-                    ctx.sceneData.selectMesh(hitMesh, true);
+                    ctx.sceneData.selectMesh(hitMesh, true, true);
                 }
                 ImGui::OpenPopup("ViewportObjectCtx");
             }
