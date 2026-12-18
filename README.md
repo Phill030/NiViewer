@@ -3,7 +3,7 @@
 
 ---
 
-NiViewer is a C++23 / OpenGL 3.3 desktop application for viewing, inspecting, and exporting Gamebryo/NetImmerse `.nif` 3D assets, powered by [NiForge](https://github.com/phill030/NiForge).
+C++23 / OpenGL 3.3 desktop application for viewing, inspecting, and exporting Gamebryo/NetImmerse `.nif` 3D assets, powered by [NiForge](https://github.com/phill030/NiForge).
 
 ## Features
 
