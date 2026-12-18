@@ -143,6 +143,8 @@ struct NifBlockEntry
     std::string name;
     std::string details;
     uint32_t sizeBytes = 0;
+    uint64_t fileOffset = 0;
+    bool isImplemented = false;
 };
 
 struct SelectionState
@@ -179,6 +181,12 @@ struct SceneData
     std::vector<SceneNodeInfo> rootNodes;
     std::vector<NifBlockEntry> allBlocks;
     SelectionState selection;
+    bool isolated = false;
+    std::string isolatedLabel;
+    std::vector<uint8_t> isolatedMask;
+    glm::vec3 isolatedMin{ 1e9f };
+    glm::vec3 isolatedMax{ -1e9f };
+    bool hasIsolatedBounds = false;
     unsigned int totalTriangles = 0;
     unsigned int totalVertices = 0;
     size_t hiddenMeshCount = 0;
@@ -192,6 +200,7 @@ struct SceneData
         rootNodes.clear();
         allBlocks.clear();
         selection.clear();
+        clearIsolation();
         minBound = glm::vec3(1e9f);
         maxBound = glm::vec3(-1e9f);
         visibleMinBound = glm::vec3(1e9f);
@@ -285,6 +294,41 @@ struct SceneData
             }
         }
         return true;
+    }
+
+    bool isMeshInIsolation(size_t meshIdx) const {
+        if (!isolated) return true;
+        return meshIdx < isolatedMask.size() && isolatedMask[meshIdx] != 0;
+    }
+
+    void isolateSelection() {
+        if (!selection.hasSelection()) return;
+        isolated = true;
+        isolatedLabel = selection.label;
+        isolatedMask.assign(meshes.size(), 0);
+        isolatedMin = glm::vec3(1e9f);
+        isolatedMax = glm::vec3(-1e9f);
+        hasIsolatedBounds = false;
+        for (int idx : selection.meshIndices) {
+            if (idx >= 0 && idx < static_cast<int>(meshes.size())) {
+                isolatedMask[idx] = 1;
+                const auto& m = meshes[idx];
+                if (m.hasValidBounds) {
+                    isolatedMin = glm::min(isolatedMin, m.worldMin);
+                    isolatedMax = glm::max(isolatedMax, m.worldMax);
+                    hasIsolatedBounds = true;
+                }
+            }
+        }
+    }
+
+    void clearIsolation() {
+        isolated = false;
+        isolatedLabel.clear();
+        isolatedMask.clear();
+        isolatedMin = glm::vec3(1e9f);
+        isolatedMax = glm::vec3(-1e9f);
+        hasIsolatedBounds = false;
     }
 
     glm::vec3 getEffectiveMinBound() const {

@@ -761,11 +761,18 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
                 entry.typeName += c;
             }
         }
+        if (i < file.blockOffsets.size()) {
+            entry.fileOffset = static_cast<uint64_t>(file.blockOffsets[i]);
+        }
         if (i < file.header.blockSize.size()) {
             entry.sizeBytes = file.header.blockSize[i];
         }
+        else if (i < file.blockActualSizes.size()) {
+            entry.sizeBytes = static_cast<uint32_t>(file.blockActualSizes[i]);
+        }
 
         if (i < file.blocks.size() && file.blocks[i]) {
+            entry.isImplemented = true;
             const auto& block = file.blocks[i];
             if (auto objNet = dynamic_pointer_cast<NiObjectNet>(block)) {
                 entry.name = objNet->name;

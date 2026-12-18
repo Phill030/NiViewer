@@ -243,9 +243,10 @@ int SceneRenderer::pickMesh(const SceneData& scene,
     int bestMeshIdx = -1;
 
     for (size_t i = 0; i < scene.meshes.size(); ++i) {
+        if (!scene.isMeshInIsolation(i)) continue;
         const auto& mesh = scene.meshes[i];
         if (!mesh.visible) continue;
-        if (mesh.isHidden && !settings.showHidden) continue;
+        if (mesh.isHidden && !settings.showHidden && !scene.isolated) continue;
         if (mesh.vertices.empty() || mesh.indices.size() < 3) continue;
 
         float aabbT = 0.0f;
@@ -384,9 +385,11 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
     opaqueMeshes.clear();
     transparentSorted.clear();
 
-    for (const auto& mesh : scene.meshes) {
+    for (size_t i = 0; i < scene.meshes.size(); ++i) {
+        if (!scene.isMeshInIsolation(i)) continue;
+        const auto& mesh = scene.meshes[i];
         if (!mesh.visible) continue;
-        if (mesh.isHidden && !settings.showHidden) continue;
+        if (mesh.isHidden && !settings.showHidden && !scene.isolated) continue;
         if (mesh.hasValidBounds && !frustum.intersectsAABB(mesh.worldMin, mesh.worldMax)) {
             continue;
         }

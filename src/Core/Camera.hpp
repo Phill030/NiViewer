@@ -13,6 +13,6 @@ public:
     glm::vec3 getEyePosition() const;
     glm::mat4 getViewMatrix() const;
     void handleInputs(bool isHovered, bool isActive);
-    void frameBounds(const glm::vec3& minBound, const glm::vec3& maxBound);
+    void frameBounds(const glm::vec3& minBound, const glm::vec3& maxBound, bool rotateZtoY = true);
 };
 

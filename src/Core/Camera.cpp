@@ -53,7 +53,7 @@ void OrbitCamera::handleInputs(bool isHovered, bool isActive) {
     }
 }
 
-void OrbitCamera::frameBounds(const glm::vec3& minBound, const glm::vec3& maxBound) {
+void OrbitCamera::frameBounds(const glm::vec3& minBound, const glm::vec3& maxBound, bool rotateZtoY) {
     if (!std::isfinite(minBound.x) || !std::isfinite(maxBound.x) ||
         !std::isfinite(minBound.y) || !std::isfinite(maxBound.y) ||
         !std::isfinite(minBound.z) || !std::isfinite(maxBound.z) ||
@@ -64,7 +64,12 @@ void OrbitCamera::frameBounds(const glm::vec3& minBound, const glm::vec3& maxBou
         distance = 100.0f;
         return;
     }
-    target = (minBound + maxBound) * 0.5f;
+    glm::vec3 center = (minBound + maxBound) * 0.5f;
+    if (rotateZtoY) {
+        // Match SceneRenderer's -90 deg X rotation: (x, y, z) -> (x, z, -y)
+        center = glm::vec3(center.x, center.z, -center.y);
+    }
+    target = center;
     float radius = glm::length(maxBound - minBound) * 0.5f;
     if (radius < 1.0f || !std::isfinite(radius) || radius > 1e7f) radius = 100.0f;
     distance = radius * 2.2f;
