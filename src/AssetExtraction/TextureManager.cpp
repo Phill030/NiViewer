@@ -85,6 +85,7 @@ void TextureManager::clear() {
         }
     }
     embeddedCache.clear();
+    loadedTextures.clear();
     missingTextures.clear();
 }
 
@@ -302,6 +303,16 @@ GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
             GLuint texId = uploadPixelDataToGL(*pxData);
             if (texId != 0) {
                 embeddedCache[embeddedPixelDataIndex] = texId;
+                LoadedTextureInfo info;
+                info.texId = texId;
+                info.name = texturePath.empty() ? ("PixelData_" + std::to_string(embeddedPixelDataIndex))
+                                                : fs::path(texturePath).filename().string();
+                info.sourcePath = texturePath.empty() ? "(embedded)" : texturePath;
+                if (!pxData->mipMaps.empty()) {
+                    info.width = static_cast<int>(pxData->mipMaps[0].width);
+                    info.height = static_cast<int>(pxData->mipMaps[0].height);
+                }
+                loadedTextures.push_back(std::move(info));
                 return texId;
             }
         }
@@ -341,6 +352,15 @@ GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
                 if (texId != 0) {
                     textureCache[texturePath] = texId;
                     textureCache[resolved] = texId;
+                    LoadedTextureInfo info;
+                    info.texId = texId;
+                    info.name = fs::path(resolved).filename().string();
+                    info.sourcePath = resolved;
+                    if (!pxData->mipMaps.empty()) {
+                        info.width = static_cast<int>(pxData->mipMaps[0].width);
+                        info.height = static_cast<int>(pxData->mipMaps[0].height);
+                    }
+                    loadedTextures.push_back(std::move(info));
                     std::cout << "Loaded texture from NIF: " << resolved << " (ID: " << texId << ")\n";
                     return texId;
                 }

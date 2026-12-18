@@ -891,3 +891,35 @@ bool FbxExporter::exportMeshes(const std::string& outputPath,
 
     return true;
 }
+
+bool FbxExporter::exportTextureToPng(GLuint texId,
+                                     const std::string& outputPath,
+                                     std::string& outError) {
+    if (texId == 0) {
+        outError = "Invalid OpenGL texture ID.";
+        return false;
+    }
+    if (outputPath.empty()) {
+        outError = "Output path is empty.";
+        return false;
+    }
+
+    std::vector<uint8_t> pngBytes;
+    if (!readGlTextureAsPng(texId, glm::vec4(1.0f), false, pngBytes) || pngBytes.empty()) {
+        outError = "Failed to read or encode OpenGL texture as PNG.";
+        return false;
+    }
+
+    std::ofstream out(outputPath, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        outError = "Failed to open output file for writing: " + outputPath;
+        return false;
+    }
+    out.write(reinterpret_cast<const char*>(pngBytes.data()), static_cast<std::streamsize>(pngBytes.size()));
+    out.flush();
+    if (!out.good()) {
+        outError = "Write error while saving PNG file: " + outputPath;
+        return false;
+    }
+    return true;
+}

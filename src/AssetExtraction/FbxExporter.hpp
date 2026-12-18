@@ -1,4 +1,5 @@
 #pragma once
+#include <glad/gl.h>
 #include <string>
 #include <vector>
 #include "Core/SceneTypes.hpp"
@@ -12,4 +13,8 @@ public:
                              bool recenterToOrigin,
                              std::string& outError,
                              size_t* outTexturesExported = nullptr);
+
+    static bool exportTextureToPng(GLuint texId,
+                                   const std::string& outputPath,
+                                   std::string& outError);
 };

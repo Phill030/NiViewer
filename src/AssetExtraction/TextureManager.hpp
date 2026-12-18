@@ -8,6 +8,15 @@
 class NiFile;
 struct NiPixelData;
 
+struct LoadedTextureInfo
+{
+    GLuint texId = 0;
+    std::string name;
+    std::string sourcePath;
+    int width = 0;
+    int height = 0;
+};
+
 class TextureManager
 {
 public:
@@ -28,9 +37,10 @@ public:
     GLuint getDefaultWhiteTexture() const { return defaultWhiteTexture; }
     GLuint getDefaultCheckerboardTexture() const { return defaultCheckerTexture; }
 
-    size_t getLoadedTextureCount() const { return textureCache.size(); }
+    size_t getLoadedTextureCount() const { return loadedTextures.size(); }
     size_t getMissingTextureCount() const { return missingTextures.size(); }
     const std::vector<std::string>& getMissingTextures() const { return missingTextures; }
+    const std::vector<LoadedTextureInfo>& getLoadedTextures() const { return loadedTextures; }
 
 private:
     GLuint defaultWhiteTexture = 0;
@@ -38,6 +48,7 @@ private:
 
     std::unordered_map<std::string, GLuint> textureCache;
     std::unordered_map<int, GLuint> embeddedCache;
+    std::vector<LoadedTextureInfo> loadedTextures;
     std::vector<std::string> missingTextures;
 
     std::string resolveTextureFile(const std::string& rawPath,
