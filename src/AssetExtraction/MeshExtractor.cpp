@@ -9,6 +9,7 @@
 #include "Blocks/NiTriShape.hpp"
 #include "Blocks/NiMesh.hpp"
 #include "Blocks/NiSourceTexture.hpp"
+#include "Blocks/NiSourceCubeMap.hpp"
 #include "Blocks/Property/NiTexturingProperty.hpp"
 #include "Blocks/Property/NiMaterialProperty.hpp"
 #include "Blocks/Property/NiAlphaProperty.hpp"
@@ -845,7 +846,12 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
                 entry.name = objNet->name;
             }
 
-            if (auto srcTex = dynamic_pointer_cast<NiSourceTexture>(block)) {
+            if (auto cubeMap = dynamic_pointer_cast<NiSourceCubeMap>(block)) {
+                entry.details = "cubemap, file: \"" + cubeMap->filePath + "\"" +
+                    (cubeMap->useExternal ? " (ext)" : " (int)") +
+                    (cubeMap->unknownLink >= 0 ? (", pixelData -> Block " + std::to_string(cubeMap->unknownLink)) : "");
+            }
+            else if (auto srcTex = dynamic_pointer_cast<NiSourceTexture>(block)) {
                 entry.details = "file: \"" + srcTex->filePath + "\"" + (srcTex->useExternal ? " (ext)" : " (int)");
             }
             else if (auto texProp = dynamic_pointer_cast<NiTexturingProperty>(block)) {
