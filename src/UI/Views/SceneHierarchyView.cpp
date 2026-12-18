@@ -1,5 +1,6 @@
 #include "SceneHierarchyView.hpp"
 #include "UI/ViewerContext.hpp"
+#include <IconsFontAwesome6.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -20,10 +21,21 @@ bool containsCaseInsensitive(std::string_view haystack, std::string_view needleL
     }
     return false;
 }
+
+const char* getNodeTypeIcon(const std::string& typeName) {
+    if (typeName == "NiMesh" || typeName == "NiTriShape") return ICON_FA_CUBE;
+    if (typeName == "NiBillboardNode") return ICON_FA_IMAGE;
+    if (typeName == "NiSortAdjustNode") return ICON_FA_LAYER_GROUP;
+    if (typeName == "NiNode" || typeName.find("Node") != std::string::npos) return ICON_FA_FOLDER;
+    return ICON_FA_CIRCLE_DOT;
+}
 } // namespace
 
 void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext& ctx) {
-    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick;
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
+                               ImGuiTreeNodeFlags_OpenOnDoubleClick |
+                               ImGuiTreeNodeFlags_SpanAvailWidth |
+                               ImGuiTreeNodeFlags_DrawLinesToNodes;
     if (node.children.empty()) {
         flags |= ImGuiTreeNodeFlags_Leaf;
     }
@@ -33,25 +45,51 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext
         flags |= ImGuiTreeNodeFlags_Selected;
     }
 
-    char labelBuf[256];
+    const char* icon = getNodeTypeIcon(node.typeName);
     const char* hiddenSuffix = node.isHidden ? " (Hidden)" : "";
-    if (node.blockIndex >= 0) {
-        snprintf(labelBuf, sizeof(labelBuf), "[%d] [%s] %s%s",
-                 node.blockIndex, node.typeName.c_str(), node.name.c_str(), hiddenSuffix);
+    char labelBuf[320];
+    if (!node.children.empty()) {
+        snprintf(labelBuf, sizeof(labelBuf), "%s  %s (%zu)%s",
+                 icon, node.name.c_str(), node.children.size(), hiddenSuffix);
     }
     else {
-        snprintf(labelBuf, sizeof(labelBuf), "[%s] %s%s",
-                 node.typeName.c_str(), node.name.c_str(), hiddenSuffix);
+        snprintf(labelBuf, sizeof(labelBuf), "%s  %s%s",
+                 icon, node.name.c_str(), hiddenSuffix);
     }
 
     ImGui::PushID(node.blockIndex >= 0 ? node.blockIndex : (int)(intptr_t)&node);
 
+    ImVec4 textColor;
     if (node.isHidden) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.65f, 0.65f, 0.65f, 1.0f));
+        textColor = ImVec4(0.55f, 0.55f, 0.58f, 1.0f);
     }
+    else if (node.typeName == "NiMesh" || node.typeName == "NiTriShape") {
+        textColor = ImVec4(0.82f, 0.95f, 1.0f, 1.0f);
+    }
+    else if (node.typeName == "NiBillboardNode" || node.typeName == "NiSortAdjustNode") {
+        textColor = ImVec4(0.92f, 0.84f, 1.0f, 1.0f);
+    }
+    else {
+        textColor = ImVec4(0.95f, 0.95f, 0.97f, 1.0f);
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_Text, textColor);
     bool nodeOpen = ImGui::TreeNodeEx(labelBuf, flags);
-    if (node.isHidden) {
-        ImGui::PopStyleColor();
+    ImGui::PopStyleColor();
+
+    // Subtle right-aligned block ID tag if space permits
+    if (node.blockIndex >= 0) {
+        ImVec2 itemMin = ImGui::GetItemRectMin();
+        ImVec2 itemMax = ImGui::GetItemRectMax();
+        float rowH = itemMax.y - itemMin.y;
+        char idTag[32];
+        snprintf(idTag, sizeof(idTag), "#%d", node.blockIndex);
+        ImVec2 idSize = ImGui::CalcTextSize(idTag);
+        if (itemMax.x - itemMin.x > 160.0f) {
+            ImGui::GetWindowDrawList()->AddText(
+                ImVec2(itemMax.x - idSize.x - 6.0f, itemMin.y + (rowH - idSize.y) * 0.5f),
+                IM_COL32(130, 140, 155, 160), idTag);
+        }
     }
 
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) {
@@ -62,15 +100,31 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext
         std::vector<int> subMeshes = ctx.sceneData.getSubtreeMeshIndices(node);
         bool hasMeshes = !subMeshes.empty();
 
-        ImGui::TextDisabled("%s (%zu mesh%s)", node.name.c_str(), subMeshes.size(), subMeshes.size() == 1 ? "" : "es");
+        ImGui::TextDisabled("%s [%s #%d] (%zu mesh%s)",
+                            node.name.c_str(), node.typeName.c_str(), node.blockIndex,
+                            subMeshes.size(), subMeshes.size() == 1 ? "" : "es");
         ImGui::Separator();
 
         if (ImGui::MenuItem("Select in Viewport", nullptr, false, hasMeshes)) {
             ctx.sceneData.selectSubtree(node);
         }
+        if (ImGui::MenuItem("View Only This Node (Isolate)", nullptr, false, hasMeshes)) {
+            if (ctx.sceneData.selectSubtree(node)) {
+                ctx.sceneData.isolateSelection();
+                if (ctx.sceneData.hasIsolatedBounds) {
+                    ctx.camera.frameBounds(ctx.sceneData.isolatedMin, ctx.sceneData.isolatedMax, ctx.renderSettings.rotateZtoY);
+                }
+            }
+        }
+        if (ctx.sceneData.isolated) {
+            if (ImGui::MenuItem("Show Full Scene (Exit Isolation)")) {
+                ctx.sceneData.clearIsolation();
+                if (ctx.onResetCamera) ctx.onResetCamera();
+            }
+        }
         if (ImGui::MenuItem("Frame Camera", nullptr, false, hasMeshes)) {
             if (ctx.sceneData.selectSubtree(node) && ctx.sceneData.selection.hasValidBounds) {
-                ctx.camera.frameBounds(ctx.sceneData.selection.worldMin, ctx.sceneData.selection.worldMax);
+                ctx.camera.frameBounds(ctx.sceneData.selection.worldMin, ctx.sceneData.selection.worldMax, ctx.renderSettings.rotateZtoY);
             }
         }
         if (ImGui::MenuItem("Export Node as .fbx...", nullptr, false, hasMeshes)) {
@@ -221,6 +275,19 @@ void SceneHierarchyView::renderMeshList(ViewerContext& ctx) {
                 if (ImGui::MenuItem("Select Mesh")) {
                     sceneData.selectMesh(i, false);
                 }
+                if (ImGui::MenuItem("View Only This Mesh (Isolate)")) {
+                    sceneData.selectMesh(i, false);
+                    sceneData.isolateSelection();
+                    if (sceneData.hasIsolatedBounds) {
+                        ctx.camera.frameBounds(sceneData.isolatedMin, sceneData.isolatedMax, ctx.renderSettings.rotateZtoY);
+                    }
+                }
+                if (sceneData.isolated) {
+                    if (ImGui::MenuItem("Show Full Scene (Exit Isolation)")) {
+                        sceneData.clearIsolation();
+                        if (ctx.onResetCamera) ctx.onResetCamera();
+                    }
+                }
                 if (sceneData.getGroupMeshCount(mesh.objectGroupBlockIndex) > 1) {
                     if (ImGui::MenuItem("Select Whole Object")) {
                         sceneData.selectMesh(i, true);
@@ -228,7 +295,7 @@ void SceneHierarchyView::renderMeshList(ViewerContext& ctx) {
                 }
                 if (ImGui::MenuItem("Frame Camera", nullptr, false, mesh.hasValidBounds)) {
                     sceneData.selectMesh(i, false);
-                    ctx.camera.frameBounds(mesh.worldMin, mesh.worldMax);
+                    ctx.camera.frameBounds(mesh.worldMin, mesh.worldMax, ctx.renderSettings.rotateZtoY);
                 }
                 if (ImGui::MenuItem("Export Mesh as .fbx...")) {
                     sceneData.selectMesh(i, false);
@@ -254,8 +321,7 @@ void SceneHierarchyView::renderMeshList(ViewerContext& ctx) {
 }
 
 void SceneHierarchyView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
-    ImGui::SetNextWindowPos(ImVec2(10.0f, ctx.menuBarHeight + 10.0f), layoutCond);
-    ImGui::SetNextWindowSize(ImVec2(440, 520), layoutCond);
+    (void)layoutCond;
     if (ImGui::Begin(getTitle(), openPtr())) {
         if (ImGui::CollapsingHeader("Node Tree", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (ctx.sceneData.rootNodes.empty()) {

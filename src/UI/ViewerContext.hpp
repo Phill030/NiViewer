@@ -30,6 +30,10 @@ struct ViewerContext
     std::function<void()>& onResetCamera;
     std::function<void()>& onExportSceneFbx;
     std::function<void()>& onExportSelectedFbx;
+    std::function<void(GLuint, const std::string&)>& onExportTexturePng;
+    std::function<void()>& onExportAllTexturesPng;
+    std::function<void()>& onOpenTexturesWindow;
+    std::function<void(const NifBlockEntry&)>& onExportBlockHex;
 
     const std::string& exportStatusMessage;
     bool exportStatusIsError;

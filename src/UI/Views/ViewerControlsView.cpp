@@ -5,17 +5,16 @@
 namespace fs = std::filesystem;
 
 void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
+    (void)layoutCond;
     ImGuiIO& io = ImGui::GetIO();
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 440.0f, ctx.menuBarHeight + 10.0f), layoutCond);
-    ImGui::SetNextWindowSize(ImVec2(420, 480), layoutCond);
     if (ImGui::Begin(getTitle(), openPtr())) {
         if (ImGui::CollapsingHeader("File & Textures", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (m_cachedFilePath != ctx.currentFilePath) {
                 m_cachedFilePath = ctx.currentFilePath;
-                m_cachedFilename = fs::path(ctx.currentFilePath).filename().string();
+                m_cachedFilename = ctx.currentFilePath.empty() ? "" : fs::path(ctx.currentFilePath).filename().string();
             }
-            ImGui::Text("Model: %s", m_cachedFilename.c_str());
-            if (ImGui::IsItemHovered()) {
+            ImGui::Text("Model: %s", m_cachedFilename.empty() ? "(none)" : m_cachedFilename.c_str());
+            if (!ctx.currentFilePath.empty() && ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("%s", ctx.currentFilePath.c_str());
             }
 
@@ -50,6 +49,15 @@ void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
             }
 
             ImGui::Text("Loaded Textures: %zu", ctx.textureManager.getLoadedTextureCount());
+            if (ImGui::Button("Preview / Export Textures")) {
+                if (ctx.onOpenTexturesWindow) ctx.onOpenTexturesWindow();
+            }
+            if (ctx.textureManager.getLoadedTextureCount() > 0) {
+                ImGui::SameLine();
+                if (ImGui::Button("Export All (.png)")) {
+                    if (ctx.onExportAllTexturesPng) ctx.onExportAllTexturesPng();
+                }
+            }
             if (ctx.textureManager.getMissingTextureCount() > 0) {
                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Missing Textures: %zu", ctx.textureManager.getMissingTextureCount());
                 if (ImGui::TreeNode("Missing Texture List")) {

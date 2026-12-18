@@ -41,11 +41,11 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(glm)
 
-# Add ImGui
+# Add ImGui (docking branch for DockSpace, magnetic docking & TreeNode DrawLinesToNodes)
 FetchContent_Declare(
     imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
-    GIT_TAG v1.91.5
+    GIT_TAG v1.92.9b-docking
 )
 FetchContent_GetProperties(imgui)
 if(NOT imgui_POPULATED)
@@ -83,6 +83,29 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(zlib)
 
+# Add IconFontCppHeaders (Font Awesome 6 icon codepoints for Dear ImGui)
+FetchContent_Declare(
+    iconfontcppheaders
+    GIT_REPOSITORY https://github.com/juliettef/IconFontCppHeaders.git
+    GIT_TAG main
+)
+FetchContent_GetProperties(iconfontcppheaders)
+if(NOT iconfontcppheaders_POPULATED)
+    FetchContent_Populate(iconfontcppheaders)
+endif()
+
+# Download Font Awesome 6 Free Solid TTF at configure time
+set(FA_FONT_PATH "${CMAKE_BINARY_DIR}/fonts/fa-solid-900.ttf")
+if(NOT EXISTS "${FA_FONT_PATH}")
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/fonts")
+    file(DOWNLOAD
+        "https://raw.githubusercontent.com/FortAwesome/Font-Awesome/6.x/webfonts/fa-solid-900.ttf"
+        "${FA_FONT_PATH}"
+        SHOW_PROGRESS
+        TLS_VERIFY ON
+    )
+endif()
+
 set(HEADER_FILES
 	"src/NiViewer.h"
 
@@ -102,6 +125,7 @@ set(HEADER_FILES
     "src/UI/Views/ViewerControlsView.hpp"
     "src/UI/Views/ZoneExplorerView.hpp"
     "src/UI/Views/ViewportView.hpp"
+    "src/UI/Views/TexturePreviewView.hpp"
 
     "src/AssetExtraction/MeshExtractor.hpp"
     "src/AssetExtraction/FbxExporter.hpp"
@@ -130,6 +154,7 @@ set(SOURCE_FILES
     "src/UI/Views/ViewerControlsView.cpp"
     "src/UI/Views/ZoneExplorerView.cpp"
     "src/UI/Views/ViewportView.cpp"
+    "src/UI/Views/TexturePreviewView.cpp"
 
     "src/AssetExtraction/MeshExtractor.cpp"
     "src/AssetExtraction/FbxExporter.cpp"
@@ -145,7 +170,7 @@ target_include_directories(NiViewer PRIVATE
 )
 
 # Link GLFW, GLM, and ImGui to the NiViewer target
-target_include_directories(NiViewer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/viewer ${imgui_SOURCE_DIR}/backends ${glfw_SOURCE_DIR}/deps) # ??
+target_include_directories(NiViewer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/viewer ${imgui_SOURCE_DIR}/backends ${glfw_SOURCE_DIR}/deps ${iconfontcppheaders_SOURCE_DIR}) # ??
 target_link_libraries(NiViewer PRIVATE
     NiForge
     imgui
@@ -155,7 +180,7 @@ target_link_libraries(NiViewer PRIVATE
     ZLIB::ZLIB
 )
 
-# Copy DLL on Windows post-build
+# Copy DLL and icon font on Windows post-build
 if(WIN32)
     target_link_libraries(NiViewer PRIVATE comdlg32)
     add_custom_command(TARGET NiViewer POST_BUILD
@@ -164,10 +189,10 @@ if(WIN32)
         $<TARGET_FILE_DIR:NiViewer>
     )
     add_custom_command(TARGET NiViewer POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/external/NiForge/tests/data"
-        $<TARGET_FILE_DIR:NiViewer>/data
-        COMMENT "Copying sample data to NiViewer output directory..."
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:NiViewer>/fonts
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${FA_FONT_PATH}"
+        $<TARGET_FILE_DIR:NiViewer>/fonts/fa-solid-900.ttf
     )
 endif()
 

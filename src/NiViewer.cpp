@@ -4,6 +4,7 @@
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
+#include <IconsFontAwesome6.h>
 
 #include <Core/NiFile.hpp>
 #include "Core/SceneTypes.hpp"
@@ -17,6 +18,9 @@
 #include "AssetExtraction/ZoneParser.hpp"
 
 #include <iostream>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <filesystem>
 #include <vector>
 #include <string>
@@ -28,6 +32,7 @@
 #undef APIENTRY
 #include <windows.h>
 #include <commdlg.h>
+#include <shlobj.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -71,6 +76,74 @@ static std::string showSaveFbxDialog(const std::string& defaultName) {
     return "";
 #else
     return sanitizeFilename(defaultName) + ".fbx";
+#endif
+}
+
+static std::string showSavePngDialog(const std::string& defaultName) {
+#ifdef _WIN32
+    char fileBuf[MAX_PATH] = "";
+    std::string stem = fs::path(defaultName).stem().string();
+    std::string suggested = sanitizeFilename(stem) + ".png";
+    strncpy_s(fileBuf, sizeof(fileBuf), suggested.c_str(), _TRUNCATE);
+
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFilter = "PNG Image (*.png)\0*.png\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = "png";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (GetSaveFileNameA(&ofn)) {
+        return std::string(fileBuf);
+    }
+    return "";
+#else
+    return sanitizeFilename(defaultName) + ".png";
+#endif
+}
+
+static std::string showSaveHexDialog(const std::string& defaultName) {
+#ifdef _WIN32
+    char fileBuf[MAX_PATH] = "";
+    std::string suggested = sanitizeFilename(defaultName) + ".txt";
+    strncpy_s(fileBuf, sizeof(fileBuf), suggested.c_str(), _TRUNCATE);
+
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFilter = "HEX Dump (*.txt)\0*.txt\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = "txt";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (GetSaveFileNameA(&ofn)) {
+        return std::string(fileBuf);
+    }
+    return "";
+#else
+    return sanitizeFilename(defaultName) + ".txt";
+#endif
+}
+
+static std::string showSelectFolderDialog(const char* title) {
+#ifdef _WIN32
+    BROWSEINFOA bi{};
+    bi.lpszTitle = title;
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderA(&bi);
+    if (pidl) {
+        char pathBuf[MAX_PATH] = "";
+        bool ok = SHGetPathFromIDListA(pidl, pathBuf) != FALSE;
+        CoTaskMemFree(pidl);
+        if (ok) return std::string(pathBuf);
+    }
+    return "";
+#else
+    (void)title;
+    return ".";
 #endif
 }
 
@@ -125,7 +198,34 @@ int main(int argc, char** argv) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO(); (void)io;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
+
+    // Load default font + merge Font Awesome 6 Free Solid icons
+    {
+        ImFontConfig defaultConfig;
+        defaultConfig.SizePixels = 13.0f;
+        defaultConfig.PixelSnapH = true;
+        io.Fonts->AddFontDefault(&defaultConfig);
+
+        fs::path faPath = "fonts/fa-solid-900.ttf";
+#ifdef _WIN32
+        if (!fs::exists(faPath)) {
+            char exePath[MAX_PATH] = "";
+            if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+                faPath = fs::path(exePath).parent_path() / "fonts" / "fa-solid-900.ttf";
+            }
+        }
+#endif
+        if (fs::exists(faPath)) {
+            ImFontConfig iconsConfig;
+            iconsConfig.MergeMode = true;
+            iconsConfig.PixelSnapH = true;
+            iconsConfig.GlyphMinAdvanceX = 13.0f;
+            static const ImWchar iconRanges[] = { ICON_MIN_FA, ICON_MAX_16_FA, 0 };
+            io.Fonts->AddFontFromFileTTF(faPath.string().c_str(), 13.0f, &iconsConfig, iconRanges);
+        }
+    }
 
     ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
@@ -154,7 +254,7 @@ int main(int argc, char** argv) {
     textureManager.init();
 
     ViewerUI ui;
-    std::string currentFilePath = "data/WC_Unicorn_DSigns_A01_KH.nif";
+    std::string currentFilePath;
 
     auto loadNifFile = [&](const std::string& path) -> bool {
         std::string resolvedPath = path;
@@ -191,7 +291,7 @@ int main(int argc, char** argv) {
                 }
             }
 
-            camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound());
+            camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound(), renderSettings.rotateZtoY);
             currentFilePath = resolvedPath;
             strncpy_s(ui.filePathBuffer, resolvedPath.c_str(), sizeof(ui.filePathBuffer) - 1);
             std::cout << "Loaded " << sceneData.meshes.size() << " meshes, "
@@ -232,11 +332,14 @@ int main(int argc, char** argv) {
     ui.onLoadFile = loadNifFile;
     ui.onReloadTextures = reloadTextures;
     ui.onResetCamera = [&]() {
-        if (renderSettings.showHidden) {
-            camera.frameBounds(sceneData.minBound, sceneData.maxBound);
+        if (sceneData.isolated && sceneData.hasIsolatedBounds) {
+            camera.frameBounds(sceneData.isolatedMin, sceneData.isolatedMax, renderSettings.rotateZtoY);
+        }
+        else if (renderSettings.showHidden) {
+            camera.frameBounds(sceneData.minBound, sceneData.maxBound, renderSettings.rotateZtoY);
         }
         else {
-            camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound());
+            camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound(), renderSettings.rotateZtoY);
         }
     };
     ui.onExportSceneFbx = [&]() {
@@ -290,6 +393,107 @@ int main(int argc, char** argv) {
             ui.setExportStatus(false, "Export failed: " + err);
         }
     };
+    ui.onExportTexturePng = [&](GLuint texId, const std::string& texName) {
+        std::string outPath = showSavePngDialog(texName);
+        if (outPath.empty()) return;
+
+        std::string err;
+        if (FbxExporter::exportTextureToPng(texId, outPath, err)) {
+            ui.setExportStatus(true, "Exported texture: " + fs::path(outPath).filename().string());
+        }
+        else {
+            ui.setExportStatus(false, "Texture export failed: " + err);
+        }
+    };
+    ui.onExportAllTexturesPng = [&]() {
+        const auto& textures = textureManager.getLoadedTextures();
+        if (textures.empty()) {
+            ui.setExportStatus(false, "No loaded textures to export.");
+            return;
+        }
+        std::string folder = showSelectFolderDialog("Select folder to export PNG textures");
+        if (folder.empty()) return;
+
+        size_t exported = 0;
+        std::string lastErr;
+        for (const auto& tex : textures) {
+            std::string stem = sanitizeFilename(fs::path(tex.name).stem().string());
+            fs::path outPath = fs::path(folder) / (stem + ".png");
+            std::string err;
+            if (FbxExporter::exportTextureToPng(tex.texId, outPath.string(), err)) {
+                ++exported;
+            }
+            else {
+                lastErr = err;
+            }
+        }
+        if (exported > 0) {
+            ui.setExportStatus(true, "Exported " + std::to_string(exported) + " texture" + (exported == 1 ? "" : "s") + " to folder.");
+        }
+        else {
+            ui.setExportStatus(false, "Export failed: " + lastErr);
+        }
+    };
+    ui.onExportBlockHex = [&](const NifBlockEntry& block) {
+        if (currentFilePath.empty() || !fs::exists(currentFilePath)) {
+            ui.setExportStatus(false, "Source NIF file is not available.");
+            return;
+        }
+        if (block.sizeBytes == 0) {
+            ui.setExportStatus(false, "Block has 0 bytes to export.");
+            return;
+        }
+
+        std::string defaultName = "block_" + std::to_string(block.index) + "_" + block.typeName + "_hex";
+        std::string outPath = showSaveHexDialog(defaultName);
+        if (outPath.empty()) return;
+
+        std::ifstream in(currentFilePath, std::ios::binary);
+        if (!in.is_open()) {
+            ui.setExportStatus(false, "Failed to open NIF file for reading.");
+            return;
+        }
+        in.seekg(static_cast<std::streamoff>(block.fileOffset), std::ios::beg);
+        std::vector<uint8_t> bytes(block.sizeBytes);
+        in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(block.sizeBytes));
+        std::streamsize bytesRead = in.gcount();
+        bytes.resize(static_cast<size_t>(std::max<std::streamsize>(0, bytesRead)));
+
+        std::ofstream out(outPath, std::ios::out | std::ios::trunc);
+        if (!out.is_open()) {
+            ui.setExportStatus(false, "Failed to write HEX file.");
+            return;
+        }
+
+        out << "; Block [" << block.index << "] " << block.typeName;
+        if (!block.name.empty()) out << " (" << block.name << ")";
+        out << "\n; File: " << currentFilePath
+            << "\n; Offset: 0x" << std::hex << std::uppercase << block.fileOffset
+            << " | Size: " << std::dec << bytes.size() << " bytes\n\n";
+
+        char lineBuf[128];
+        for (size_t offset = 0; offset < bytes.size(); offset += 16) {
+            snprintf(lineBuf, sizeof(lineBuf), "%08zX: ", offset);
+            out << lineBuf;
+            for (size_t i = 0; i < 16; ++i) {
+                if (offset + i < bytes.size()) {
+                    snprintf(lineBuf, sizeof(lineBuf), "%02X ", bytes[offset + i]);
+                    out << lineBuf;
+                }
+                else {
+                    out << "   ";
+                }
+            }
+            out << " |";
+            for (size_t i = 0; i < 16 && offset + i < bytes.size(); ++i) {
+                unsigned char c = bytes[offset + i];
+                out << ((c >= 32 && c < 127) ? static_cast<char>(c) : '.');
+            }
+            out << "|\n";
+        }
+        out.flush();
+        ui.setExportStatus(true, "Exported HEX: " + fs::path(outPath).filename().string());
+    };
     ui.getZoneExplorer().onLoadXmlRequested = [&](const std::string& path) {
         try {
             std::vector<AccessPass> passes = ZoneParser::ParseFromFile(path);
@@ -301,8 +505,10 @@ int main(int argc, char** argv) {
         }
     };
 
-    // Load initial sample
-    loadNifFile(currentFilePath);
+    // Load file from command-line argument if provided
+    if (argc > 1 && argv[1] && argv[1][0] != '\0') {
+        loadNifFile(argv[1]);
+    }
 
     // Main Application Loop
     while (!glfwWindowShouldClose(window)) {

@@ -156,9 +156,7 @@ void ZoneExplorerView::renderNode(const std::string& name, const NavNode& node) 
 }
 
 void ZoneExplorerView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
-    ImGui::SetNextWindowPos(ImVec2(460.0f, ctx.menuBarHeight + 10.0f), layoutCond);
-    ImGui::SetNextWindowSize(ImVec2(380, 520), layoutCond);
-
+    (void)layoutCond;
     if (!ImGui::Begin(getTitle(), openPtr())) {
         ImGui::End();
         return;

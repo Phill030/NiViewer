@@ -19,12 +19,13 @@
 #include "UI/Views/SceneHierarchyView.hpp"
 #include "UI/Views/BlockListView.hpp"
 #include "UI/Views/ZoneExplorerView.hpp"
+#include "UI/Views/TexturePreviewView.hpp"
 
 class ViewerUI
 {
 public:
     bool layoutNeedsReset = false;
-    char filePathBuffer[512] = "data/WC_Unicorn_DSigns_A01_KH.nif";
+    char filePathBuffer[512] = "";
 
     // Callbacks to communicate with main application
     std::function<void(const std::string&)> onLoadFile;
@@ -32,6 +33,9 @@ public:
     std::function<void()> onResetCamera;
     std::function<void()> onExportSceneFbx;
     std::function<void()> onExportSelectedFbx;
+    std::function<void(GLuint, const std::string&)> onExportTexturePng;
+    std::function<void()> onExportAllTexturesPng;
+    std::function<void(const NifBlockEntry&)> onExportBlockHex;
 
     void setExportStatus(bool success, const std::string& message) {
         m_exportStatusIsError = !success;
@@ -57,6 +61,7 @@ public:
 
 private:
     float m_menuBarHeight = 0.0f;
+    bool m_dockLayoutBuilt = false;
     std::string m_exportStatusMessage;
     bool m_exportStatusIsError = false;
 
@@ -67,8 +72,10 @@ private:
     SceneHierarchyView* m_sceneHierarchyView = nullptr;
     BlockListView* m_blockListView = nullptr;
     ZoneExplorerView* m_zoneExplorerView = nullptr;
+    TexturePreviewView* m_texturePreviewView = nullptr;
 
     std::vector<std::unique_ptr<IViewerWindow>> m_windows;
 
     void renderMainMenuBar(GLFWwindow* window, const SceneData& sceneData);
+    void buildDefaultDockLayout(ImGuiID dockspaceId);
 };
