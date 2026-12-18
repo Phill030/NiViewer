@@ -1,6 +1,7 @@
 #include "TextureManager.hpp"
 #include "Core/NiFile.hpp"
 #include "Blocks/Data/NiPixelData.hpp"
+#include "Blocks/Data/NiPersistentSrcTextureRendererData.hpp"
 
 #include <iostream>
 #include <filesystem>
@@ -181,8 +182,11 @@ std::string TextureManager::resolveTextureFile(const std::string& rawPath,
     return "";
 }
 
-GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
-    if (pixelData.mipMaps.empty() || pixelData.pixelData.empty()) {
+static GLuint uploadRawPixelDataToGL(PixelFormat pixelFormat,
+                                     uint32_t numMipMaps,
+                                     const std::vector<MipMap>& mipMaps,
+                                     const std::vector<uint8_t>& pixelData) {
+    if (mipMaps.empty() || pixelData.empty()) {
         return 0;
     }
 
@@ -202,15 +206,16 @@ GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
     }
 
     uint32_t levelsUploaded = 0;
+    uint32_t mipCount = std::min<uint32_t>(numMipMaps, static_cast<uint32_t>(mipMaps.size()));
 
-    for (uint32_t level = 0; level < pixelData.numMipMaps; ++level) {
-        const auto& mm = pixelData.mipMaps[level];
-        if (mm.offset >= pixelData.pixelData.size()) break;
+    for (uint32_t level = 0; level < mipCount; ++level) {
+        const auto& mm = mipMaps[level];
+        if (mm.offset >= pixelData.size()) break;
 
-        const uint8_t* dataPtr = pixelData.pixelData.data() + mm.offset;
-        size_t availableBytes = pixelData.pixelData.size() - mm.offset;
+        const uint8_t* dataPtr = pixelData.data() + mm.offset;
+        size_t availableBytes = pixelData.size() - mm.offset;
 
-        if (pixelData.pixelFormat == PixelFormat::PX_FMT_DXT1) {
+        if (pixelFormat == PixelFormat::PX_FMT_DXT1) {
             uint32_t imageSize = std::max(1u, (mm.width + 3) / 4) * std::max(1u, (mm.height + 3) / 4) * 8;
             if (imageSize <= availableBytes) {
                 glCompressedTexImage2D(GL_TEXTURE_2D, level, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
@@ -218,7 +223,7 @@ GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
                 levelsUploaded++;
             }
         }
-        else if (pixelData.pixelFormat == PixelFormat::PX_FMT_DXT3) {
+        else if (pixelFormat == PixelFormat::PX_FMT_DXT3) {
             uint32_t imageSize = std::max(1u, (mm.width + 3) / 4) * std::max(1u, (mm.height + 3) / 4) * 16;
             if (imageSize <= availableBytes) {
                 glCompressedTexImage2D(GL_TEXTURE_2D, level, GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
@@ -226,7 +231,7 @@ GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
                 levelsUploaded++;
             }
         }
-        else if (pixelData.pixelFormat == PixelFormat::PX_FMT_DXT5) {
+        else if (pixelFormat == PixelFormat::PX_FMT_DXT5) {
             uint32_t imageSize = std::max(1u, (mm.width + 3) / 4) * std::max(1u, (mm.height + 3) / 4) * 16;
             if (imageSize <= availableBytes) {
                 glCompressedTexImage2D(GL_TEXTURE_2D, level, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
@@ -234,14 +239,14 @@ GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
                 levelsUploaded++;
             }
         }
-        else if (pixelData.pixelFormat == PixelFormat::PX_FMT_RGBA) {
+        else if (pixelFormat == PixelFormat::PX_FMT_RGBA) {
             size_t expectedSize = static_cast<size_t>(mm.width) * mm.height * 4;
             if (expectedSize <= availableBytes) {
                 glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, mm.width, mm.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, dataPtr);
                 levelsUploaded++;
             }
         }
-        else if (pixelData.pixelFormat == PixelFormat::PX_FMT_RGB) {
+        else if (pixelFormat == PixelFormat::PX_FMT_RGB) {
             size_t expectedSize = static_cast<size_t>(mm.width) * mm.height * 3;
             if (expectedSize <= availableBytes) {
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -260,9 +265,9 @@ GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
 
-    bool isCompressed = (pixelData.pixelFormat == PixelFormat::PX_FMT_DXT1 ||
-                         pixelData.pixelFormat == PixelFormat::PX_FMT_DXT3 ||
-                         pixelData.pixelFormat == PixelFormat::PX_FMT_DXT5);
+    bool isCompressed = (pixelFormat == PixelFormat::PX_FMT_DXT1 ||
+                         pixelFormat == PixelFormat::PX_FMT_DXT3 ||
+                         pixelFormat == PixelFormat::PX_FMT_DXT5);
 
     if (levelsUploaded > 1) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(levelsUploaded - 1));
@@ -281,6 +286,10 @@ GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
 
     glBindTexture(GL_TEXTURE_2D, 0);
     return texId;
+}
+
+GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
+    return uploadRawPixelDataToGL(pixelData.pixelFormat, pixelData.numMipMaps, pixelData.mipMaps, pixelData.pixelData);
 }
 
 GLuint TextureManager::loadFromPixelData(const NiPixelData& pixelData) {
@@ -311,6 +320,23 @@ GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
                 if (!pxData->mipMaps.empty()) {
                     info.width = static_cast<int>(pxData->mipMaps[0].width);
                     info.height = static_cast<int>(pxData->mipMaps[0].height);
+                }
+                loadedTextures.push_back(std::move(info));
+                return texId;
+            }
+        }
+        else if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(currentFile.blocks[embeddedPixelDataIndex])) {
+            GLuint texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData);
+            if (texId != 0) {
+                embeddedCache[embeddedPixelDataIndex] = texId;
+                LoadedTextureInfo info;
+                info.texId = texId;
+                info.name = texturePath.empty() ? ("PersistentTex_" + std::to_string(embeddedPixelDataIndex))
+                                                : fs::path(texturePath).filename().string();
+                info.sourcePath = texturePath.empty() ? "(embedded)" : texturePath;
+                if (!pTex->mipMaps.empty()) {
+                    info.width = static_cast<int>(pTex->mipMaps[0].width);
+                    info.height = static_cast<int>(pTex->mipMaps[0].height);
                 }
                 loadedTextures.push_back(std::move(info));
                 return texId;
@@ -347,23 +373,34 @@ GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
     try {
         NiFile texNif(resolved);
         for (const auto& block : texNif.blocks) {
+            GLuint texId = 0;
+            int w = 0, h = 0;
             if (auto pxData = std::dynamic_pointer_cast<NiPixelData>(block)) {
-                GLuint texId = uploadPixelDataToGL(*pxData);
-                if (texId != 0) {
-                    textureCache[texturePath] = texId;
-                    textureCache[resolved] = texId;
-                    LoadedTextureInfo info;
-                    info.texId = texId;
-                    info.name = fs::path(resolved).filename().string();
-                    info.sourcePath = resolved;
-                    if (!pxData->mipMaps.empty()) {
-                        info.width = static_cast<int>(pxData->mipMaps[0].width);
-                        info.height = static_cast<int>(pxData->mipMaps[0].height);
-                    }
-                    loadedTextures.push_back(std::move(info));
-                    std::cout << "Loaded texture from NIF: " << resolved << " (ID: " << texId << ")\n";
-                    return texId;
+                texId = uploadPixelDataToGL(*pxData);
+                if (!pxData->mipMaps.empty()) {
+                    w = static_cast<int>(pxData->mipMaps[0].width);
+                    h = static_cast<int>(pxData->mipMaps[0].height);
                 }
+            }
+            else if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(block)) {
+                texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData);
+                if (!pTex->mipMaps.empty()) {
+                    w = static_cast<int>(pTex->mipMaps[0].width);
+                    h = static_cast<int>(pTex->mipMaps[0].height);
+                }
+            }
+            if (texId != 0) {
+                textureCache[texturePath] = texId;
+                textureCache[resolved] = texId;
+                LoadedTextureInfo info;
+                info.texId = texId;
+                info.name = fs::path(resolved).filename().string();
+                info.sourcePath = resolved;
+                info.width = w;
+                info.height = h;
+                loadedTextures.push_back(std::move(info));
+                std::cout << "Loaded texture from NIF: " << resolved << " (ID: " << texId << ")\n";
+                return texId;
             }
         }
     }
