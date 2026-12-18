@@ -1,5 +1,6 @@
 #include "ViewerControlsView.hpp"
 #include "UI/ViewerContext.hpp"
+#include <IconsFontAwesome6.h>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -79,6 +80,55 @@ void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
             if (ctx.sceneData.hiddenMeshCount > 0) {
                 ImGui::SameLine();
                 ImGui::TextDisabled("(%zu hidden)", ctx.sceneData.hiddenMeshCount);
+            }
+
+            ImGui::Separator();
+            ImGui::Checkbox("Use NIF Scene Lights", &ctx.renderSettings.useSceneLights);
+            if (!ctx.sceneData.lights.empty()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(%zu)", ctx.sceneData.lights.size());
+                ImGui::Checkbox("Show Light Gizmos", &ctx.renderSettings.showLightGizmos);
+
+                if (ImGui::TreeNode("Scene Lights")) {
+                    for (size_t i = 0; i < ctx.sceneData.lights.size(); ++i) {
+                        auto& light = ctx.sceneData.lights[i];
+                        ImGui::PushID(static_cast<int>(i));
+                        ImGui::Checkbox("##en", &light.enabled);
+                        ImGui::SameLine();
+                        const glm::vec3& swatchCol = (light.type == SceneLightType::Ambient) ? light.ambientColor : light.diffuseColor;
+                        ImGui::ColorButton("##col",
+                                           ImVec4(swatchCol.r, swatchCol.g, swatchCol.b, 1.0f),
+                                           ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
+                                           ImVec2(14, 14));
+                        ImGui::SameLine();
+                        const char* icon = ICON_FA_LIGHTBULB;
+                        if (light.type == SceneLightType::Directional) icon = ICON_FA_SUN;
+                        else if (light.type == SceneLightType::Ambient) icon = ICON_FA_CIRCLE_HALF_STROKE;
+                        ImGui::Text("%s %s (%.2f)", icon, light.name.c_str(), light.dimmer);
+                        if (ImGui::IsItemHovered()) {
+                            if (light.type == SceneLightType::Directional) {
+                                ImGui::SetTooltip("NiDirectionalLight #%d\nDimmer: %.2f\nDir: (%.2f, %.2f, %.2f)\nDiffuse: (%.2f, %.2f, %.2f)",
+                                                  light.blockIndex, light.dimmer,
+                                                  light.worldDirection.x, light.worldDirection.y, light.worldDirection.z,
+                                                  light.diffuseColor.r, light.diffuseColor.g, light.diffuseColor.b);
+                            }
+                            else if (light.type == SceneLightType::Ambient) {
+                                ImGui::SetTooltip("NiAmbientLight #%d\nDimmer: %.2f\nAmbient: (%.2f, %.2f, %.2f)",
+                                                  light.blockIndex, light.dimmer,
+                                                  light.ambientColor.r, light.ambientColor.g, light.ambientColor.b);
+                            }
+                            else {
+                                ImGui::SetTooltip("NiPointLight #%d\nDimmer: %.2f\nPos: (%.1f, %.1f, %.1f)\nDiffuse: (%.2f, %.2f, %.2f)\nAtten: (C=%.2f, L=%.4f, Q=%.5f)",
+                                                  light.blockIndex, light.dimmer,
+                                                  light.worldPosition.x, light.worldPosition.y, light.worldPosition.z,
+                                                  light.diffuseColor.r, light.diffuseColor.g, light.diffuseColor.b,
+                                                  light.constantAttenuation, light.linearAttenuation, light.quadraticAttenuation);
+                            }
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::TreePop();
+                }
             }
         }
 

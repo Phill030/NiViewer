@@ -136,6 +136,32 @@ struct SceneNodeInfo
     std::vector<SceneNodeInfo> children;
 };
 
+enum class SceneLightType : uint8_t
+{
+    Directional = 0,
+    Point = 1,
+    Ambient = 2
+};
+
+struct SceneLight
+{
+    SceneLightType type = SceneLightType::Directional;
+    std::string name;
+    int blockIndex = -1;
+    bool switchState = true;
+    bool enabled = true;
+    glm::vec3 worldPosition{ 0.0f };
+    glm::vec3 worldDirection{ 0.0f, 0.0f, -1.0f };
+    float dimmer = 1.0f;
+    glm::vec3 ambientColor{ 0.0f };
+    glm::vec3 diffuseColor{ 1.0f };
+    glm::vec3 specularColor{ 1.0f };
+    float constantAttenuation = 1.0f;
+    float linearAttenuation = 0.0f;
+    float quadraticAttenuation = 0.0f;
+    std::vector<uint32_t> affectedNodes;
+};
+
 struct NifBlockEntry
 {
     int index = 0;
@@ -174,6 +200,7 @@ struct SelectionState
 struct SceneData
 {
     std::vector<RenderableMesh> meshes;
+    std::vector<SceneLight> lights;
     glm::vec3 minBound{ 1e9f, 1e9f, 1e9f };
     glm::vec3 maxBound{ -1e9f, -1e9f, -1e9f };
     glm::vec3 visibleMinBound{ 1e9f, 1e9f, 1e9f };
@@ -197,6 +224,7 @@ struct SceneData
             mesh.destroy();
         }
         meshes.clear();
+        lights.clear();
         rootNodes.clear();
         allBlocks.clear();
         selection.clear();

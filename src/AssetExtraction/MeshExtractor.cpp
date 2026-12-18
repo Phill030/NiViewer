@@ -1,6 +1,11 @@
 #include "MeshExtractor.hpp"
 #include "Core/NiFile.hpp"
 #include "Blocks/NiNode.hpp"
+#include "Blocks/NiLight.hpp"
+#include "Blocks/NiAmbientLight.hpp"
+#include "Blocks/NiDirectionalLight.hpp"
+#include "Blocks/NiPointLight.hpp"
+#include "Blocks/NiTextureEffect.hpp"
 #include "Blocks/NiTriShape.hpp"
 #include "Blocks/NiMesh.hpp"
 #include "Blocks/NiSourceTexture.hpp"
@@ -10,6 +15,7 @@
 #include "Blocks/Property/NiZBufferProperty.hpp"
 #include "Blocks/NiDataStream.hpp"
 #include "Blocks/Data/NiStringExtraData.hpp"
+#include "Blocks/Data/NiColorExtraData.hpp"
 #include "Blocks/Data/NiTriShapeData.hpp"
 #include "Blocks/DataStreamData/DataStreamPosition.hpp"
 #include "Blocks/DataStreamData/DataStreamMorphPosition.hpp"
@@ -18,6 +24,7 @@
 #include "Blocks/DataStreamData/DataStreamColor.hpp"
 #include "Blocks/DataStreamData/DataStreamIndex.hpp"
 #include "Blocks/Data/NiPixelData.hpp"
+#include "Blocks/Data/NiPersistentSrcTextureRendererData.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <unordered_set>
@@ -356,7 +363,8 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                         if (auto srcTex = dynamic_pointer_cast<NiSourceTexture>(file.blocks[srcIdx])) {
                             texturePath = srcTex->filePath;
                             if (srcTex->unknownLink >= 0 && srcTex->unknownLink < (int)file.blocks.size()) {
-                                if (dynamic_pointer_cast<NiPixelData>(file.blocks[srcTex->unknownLink])) {
+                                if (dynamic_pointer_cast<NiPixelData>(file.blocks[srcTex->unknownLink]) ||
+                                    dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(file.blocks[srcTex->unknownLink])) {
                                     embeddedPixelDataIndex = srcTex->unknownLink;
                                 }
                             }
@@ -369,7 +377,8 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                         if (auto srcTex = dynamic_pointer_cast<NiSourceTexture>(file.blocks[glowSrcIdx])) {
                             glowTexturePath = srcTex->filePath;
                             if (srcTex->unknownLink >= 0 && srcTex->unknownLink < (int)file.blocks.size()) {
-                                if (dynamic_pointer_cast<NiPixelData>(file.blocks[srcTex->unknownLink])) {
+                                if (dynamic_pointer_cast<NiPixelData>(file.blocks[srcTex->unknownLink]) ||
+                                    dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(file.blocks[srcTex->unknownLink])) {
                                     glowEmbeddedPixelDataIndex = srcTex->unknownLink;
                                 }
                             }
@@ -733,6 +742,64 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                             hasVertColors, outScene);
         }
     }
+    else if (auto dirLight = dynamic_cast<NiDirectionalLight*>(obj)) {
+        if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiDirectionalLight";
+        SceneLight light;
+        light.type = SceneLightType::Directional;
+        light.name = dirLight->name.empty() ? ("NiDirectionalLight_" + std::to_string(blockIndex)) : dirLight->name;
+        light.blockIndex = blockIndex;
+        light.switchState = dirLight->switchState;
+        light.enabled = dirLight->switchState && !isHiddenByFlag;
+        light.worldPosition = glm::vec3(currentTransform[3]);
+        // Gamebryo NiDirectionalLight shines along its local +X axis
+        glm::vec3 dir = glm::mat3(currentTransform) * glm::vec3(1.0f, 0.0f, 0.0f);
+        float len = glm::length(dir);
+        light.worldDirection = (len > 1e-6f) ? (dir / len) : glm::vec3(0.0f, 0.0f, -1.0f);
+        light.dimmer = dirLight->dimmer;
+        light.ambientColor = glm::vec3(dirLight->ambientColor.r, dirLight->ambientColor.g, dirLight->ambientColor.b);
+        light.diffuseColor = glm::vec3(dirLight->diffuseColor.r, dirLight->diffuseColor.g, dirLight->diffuseColor.b);
+        light.specularColor = glm::vec3(dirLight->specularColor.r, dirLight->specularColor.g, dirLight->specularColor.b);
+        light.affectedNodes = dirLight->affectedNodes;
+        outScene.lights.push_back(std::move(light));
+    }
+    else if (auto ptLight = dynamic_cast<NiPointLight*>(obj)) {
+        if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiPointLight";
+        SceneLight light;
+        light.type = SceneLightType::Point;
+        light.name = ptLight->name.empty() ? ("NiPointLight_" + std::to_string(blockIndex)) : ptLight->name;
+        light.blockIndex = blockIndex;
+        light.switchState = ptLight->switchState;
+        light.enabled = ptLight->switchState && !isHiddenByFlag;
+        light.worldPosition = glm::vec3(currentTransform[3]);
+        light.dimmer = ptLight->dimmer;
+        light.ambientColor = glm::vec3(ptLight->ambientColor.r, ptLight->ambientColor.g, ptLight->ambientColor.b);
+        light.diffuseColor = glm::vec3(ptLight->diffuseColor.r, ptLight->diffuseColor.g, ptLight->diffuseColor.b);
+        light.specularColor = glm::vec3(ptLight->specularColor.r, ptLight->specularColor.g, ptLight->specularColor.b);
+        light.constantAttenuation = ptLight->constantAttenuation;
+        light.linearAttenuation = ptLight->linearAttenuation;
+        light.quadraticAttenuation = ptLight->quadraticAttenuation;
+        light.affectedNodes = ptLight->affectedNodes;
+        outScene.lights.push_back(std::move(light));
+    }
+    else if (auto ambLight = dynamic_cast<NiAmbientLight*>(obj)) {
+        if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiAmbientLight";
+        SceneLight light;
+        light.type = SceneLightType::Ambient;
+        light.name = ambLight->name.empty() ? ("NiAmbientLight_" + std::to_string(blockIndex)) : ambLight->name;
+        light.blockIndex = blockIndex;
+        light.switchState = ambLight->switchState;
+        light.enabled = ambLight->switchState && !isHiddenByFlag;
+        light.worldPosition = glm::vec3(currentTransform[3]);
+        light.dimmer = ambLight->dimmer;
+        light.ambientColor = glm::vec3(ambLight->ambientColor.r, ambLight->ambientColor.g, ambLight->ambientColor.b);
+        light.diffuseColor = glm::vec3(ambLight->diffuseColor.r, ambLight->diffuseColor.g, ambLight->diffuseColor.b);
+        light.specularColor = glm::vec3(ambLight->specularColor.r, ambLight->specularColor.g, ambLight->specularColor.b);
+        light.affectedNodes = ambLight->affectedNodes;
+        outScene.lights.push_back(std::move(light));
+    }
+    else if (dynamic_cast<NiTextureEffect*>(obj)) {
+        if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiTextureEffect";
+    }
     else {
         if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiAvObject";
     }
@@ -819,6 +886,75 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
             else if (auto strExtra = dynamic_pointer_cast<NiStringExtraData>(block)) {
                 entry.details = "str: \"" + strExtra->stringData + "\"";
             }
+            else if (auto colExtra = dynamic_pointer_cast<NiColorExtraData>(block)) {
+                char buf[96];
+                snprintf(buf, sizeof(buf), "rgba: (%.2f, %.2f, %.2f, %.2f)",
+                         colExtra->data.r, colExtra->data.g, colExtra->data.b, colExtra->data.a);
+                entry.details = buf;
+            }
+            else if (auto texEff = dynamic_pointer_cast<NiTextureEffect>(block)) {
+                const char* effName = "UNKNOWN";
+                switch (texEff->textureType) {
+                    case TextureEffectType::PROJECTED_LIGHT:  effName = "PROJECTED_LIGHT"; break;
+                    case TextureEffectType::PROJECTED_SHADOW: effName = "PROJECTED_SHADOW"; break;
+                    case TextureEffectType::ENVIRONMENT_MAP:  effName = "ENVIRONMENT_MAP"; break;
+                    case TextureEffectType::FOG_MAP:          effName = "FOG_MAP"; break;
+                }
+                const char* cgName = "UNKNOWN";
+                switch (texEff->coordGenType) {
+                    case CoordGenType::CG_WORLD_PARALLEL:    cgName = "WORLD_PARALLEL"; break;
+                    case CoordGenType::CG_WORLD_PERSPECTIVE: cgName = "WORLD_PERSPECTIVE"; break;
+                    case CoordGenType::CG_SPHERE_MAP:        cgName = "SPHERE_MAP"; break;
+                    case CoordGenType::CG_SPECULAR_CUBE_MAP: cgName = "SPECULAR_CUBE"; break;
+                    case CoordGenType::CG_DIFFUSE_CUBE_MAP:  cgName = "DIFFUSE_CUBE"; break;
+                }
+                char buf[160];
+                snprintf(buf, sizeof(buf), "%s, %s, %s, tex -> Block %d",
+                         texEff->switchState ? "ON" : "OFF", effName, cgName, texEff->sourceTexture.value);
+                entry.details = buf;
+            }
+            else if (auto ambLight = dynamic_pointer_cast<NiAmbientLight>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%s, dimmer: %.2f, amb: (%.2f, %.2f, %.2f)",
+                         ambLight->switchState ? "ON" : "OFF",
+                         ambLight->dimmer,
+                         ambLight->ambientColor.r, ambLight->ambientColor.g, ambLight->ambientColor.b);
+                entry.details = buf;
+            }
+            else if (auto ptLight = dynamic_pointer_cast<NiPointLight>(block)) {
+                char buf[160];
+                snprintf(buf, sizeof(buf), "%s, dimmer: %.2f, diff: (%.2f, %.2f, %.2f), atten: (%.2f, %.4f, %.5f)",
+                         ptLight->switchState ? "ON" : "OFF",
+                         ptLight->dimmer,
+                         ptLight->diffuseColor.r, ptLight->diffuseColor.g, ptLight->diffuseColor.b,
+                         ptLight->constantAttenuation, ptLight->linearAttenuation, ptLight->quadraticAttenuation);
+                entry.details = buf;
+            }
+            else if (auto dirLight = dynamic_pointer_cast<NiDirectionalLight>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%s, dimmer: %.2f, diff: (%.2f, %.2f, %.2f)",
+                         dirLight->switchState ? "ON" : "OFF",
+                         dirLight->dimmer,
+                         dirLight->diffuseColor.r, dirLight->diffuseColor.g, dirLight->diffuseColor.b);
+                entry.details = buf;
+            }
+            else if (auto pTex = dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(block)) {
+                const char* fmtName = "OTHER";
+                switch (pTex->pixelFormat) {
+                    case PixelFormat::PX_FMT_RGB:  fmtName = "RGB"; break;
+                    case PixelFormat::PX_FMT_RGBA: fmtName = "RGBA"; break;
+                    case PixelFormat::PX_FMT_DXT1: fmtName = "DXT1"; break;
+                    case PixelFormat::PX_FMT_DXT3: fmtName = "DXT3"; break;
+                    case PixelFormat::PX_FMT_DXT5: fmtName = "DXT5"; break;
+                    default: break;
+                }
+                uint32_t w = pTex->mipMaps.empty() ? 0 : pTex->mipMaps[0].width;
+                uint32_t h = pTex->mipMaps.empty() ? 0 : pTex->mipMaps[0].height;
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%ux%u, %s, %u mips, %u face%s",
+                         w, h, fmtName, pTex->numMipMaps, pTex->numFaces, pTex->numFaces == 1 ? "" : "s");
+                entry.details = buf;
+            }
         }
         else {
             entry.details = "(unparsed block, " + std::to_string(entry.sizeBytes) + " bytes)";
@@ -864,7 +1000,8 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
     if (scene.meshes.empty()) {
         int embeddedPixelDataIndex = -1;
         for (size_t i = 0; i < file.blocks.size(); ++i) {
-            if (dynamic_cast<NiPixelData*>(file.blocks[i].get())) {
+            if (dynamic_cast<NiPixelData*>(file.blocks[i].get()) ||
+                dynamic_cast<NiPersistentSrcTextureRendererData*>(file.blocks[i].get())) {
                 embeddedPixelDataIndex = static_cast<int>(i);
                 break;
             }

@@ -11,13 +11,16 @@ layout(location = 2) in vec2 aTexCoords;
 layout(location = 3) in vec4 aColor;
 
 uniform mat4 mvp;
+uniform mat4 model;
 uniform mat3 normalMatrix;
 
+out vec3 WorldPos;
 out vec3 Normal;
 out vec2 TexCoords;
 out vec4 VertexColor;
 
 void main() {
+    WorldPos = vec3(model * vec4(aPos, 1.0));
     Normal = normalMatrix * aNormal;
     TexCoords = aTexCoords;
     VertexColor = aColor;
@@ -28,6 +31,7 @@ void main() {
 static const char* fragmentShaderSource = R"(#version 330 core
 out vec4 FragColor;
 
+in vec3 WorldPos;
 in vec3 Normal;
 in vec2 TexCoords;
 in vec4 VertexColor;
@@ -41,6 +45,20 @@ uniform bool hasTexture;
 uniform bool hasGlowTexture;
 uniform bool isAdditive;
 uniform float alphaCutoff;
+
+uniform int hasSceneLights;
+uniform vec3 sceneAmbient;
+
+uniform int numDirLights;
+uniform vec3 dirLightDirs[8];
+uniform vec3 dirLightDiffuse[8];
+uniform vec3 dirLightAmbient[8];
+
+uniform int numPointLights;
+uniform vec3 pointLightPos[32];
+uniform vec3 pointLightDiffuse[32];
+uniform vec3 pointLightAmbient[32];
+uniform vec3 pointLightAtten[32];
 
 void main() {
     if (useNormalsColor) {
@@ -62,11 +80,34 @@ void main() {
         FragColor = vec4(finalColor.rgb + glow, finalColor.a);
     } else {
         vec3 norm = normalize(Normal);
-        float d = dot(norm, negLightDir);
-        float lightIntensity = max(max(d, 0.0), max(-d, 0.0) * 0.4);
-
         vec3 base = hasTexture ? finalColor.rgb : (meshColor * VertexColor.rgb);
-        FragColor = vec4(base * (0.35 + lightIntensity * 0.65) + glow, finalColor.a);
+
+        if (hasSceneLights != 0) {
+            vec3 totalLight = sceneAmbient;
+
+            for (int i = 0; i < numDirLights; ++i) {
+                float ndl = max(dot(norm, dirLightDirs[i]), 0.0);
+                totalLight += dirLightAmbient[i] + dirLightDiffuse[i] * ndl;
+            }
+
+            for (int i = 0; i < numPointLights; ++i) {
+                vec3 toLight = pointLightPos[i] - WorldPos;
+                float dist = length(toLight);
+                vec3 L = (dist > 1e-5) ? (toLight / dist) : vec3(0.0, 1.0, 0.0);
+                vec3 att = pointLightAtten[i];
+                float denom = att.x + att.y * dist + att.z * dist * dist;
+                float atten = (denom > 1e-5) ? (1.0 / denom) : 1.0;
+                float ndl = max(dot(norm, L), 0.0);
+                totalLight += (pointLightAmbient[i] + pointLightDiffuse[i] * ndl) * atten;
+            }
+
+            totalLight = clamp(totalLight, vec3(0.0), vec3(1.0));
+            FragColor = vec4(base * totalLight + glow, finalColor.a);
+        } else {
+            float d = dot(norm, negLightDir);
+            float lightIntensity = max(max(d, 0.0), max(-d, 0.0) * 0.4);
+            FragColor = vec4(base * (0.35 + lightIntensity * 0.65) + glow, finalColor.a);
+        }
     }
 }
 )";
@@ -123,6 +164,7 @@ struct Frustum
 
 void RenderUniforms::init(GLuint prog) {
     mvp = glGetUniformLocation(prog, "mvp");
+    model = glGetUniformLocation(prog, "model");
     normalMatrix = glGetUniformLocation(prog, "normalMatrix");
     negLightDir = glGetUniformLocation(prog, "negLightDir");
     useNormalsColor = glGetUniformLocation(prog, "useNormalsColor");
@@ -133,6 +175,20 @@ void RenderUniforms::init(GLuint prog) {
     meshColor = glGetUniformLocation(prog, "meshColor");
     isAdditive = glGetUniformLocation(prog, "isAdditive");
     alphaCutoff = glGetUniformLocation(prog, "alphaCutoff");
+
+    hasSceneLights = glGetUniformLocation(prog, "hasSceneLights");
+    sceneAmbient = glGetUniformLocation(prog, "sceneAmbient");
+
+    numDirLights = glGetUniformLocation(prog, "numDirLights");
+    dirLightDirs = glGetUniformLocation(prog, "dirLightDirs");
+    dirLightDiffuse = glGetUniformLocation(prog, "dirLightDiffuse");
+    dirLightAmbient = glGetUniformLocation(prog, "dirLightAmbient");
+
+    numPointLights = glGetUniformLocation(prog, "numPointLights");
+    pointLightPos = glGetUniformLocation(prog, "pointLightPos");
+    pointLightDiffuse = glGetUniformLocation(prog, "pointLightDiffuse");
+    pointLightAmbient = glGetUniformLocation(prog, "pointLightAmbient");
+    pointLightAtten = glGetUniformLocation(prog, "pointLightAtten");
 }
 
 SceneRenderer::SceneRenderer() = default;
@@ -140,6 +196,8 @@ SceneRenderer::SceneRenderer() = default;
 SceneRenderer::~SceneRenderer() {
     if (bboxVbo != 0) { glDeleteBuffers(1, &bboxVbo); bboxVbo = 0; }
     if (bboxVao != 0) { glDeleteVertexArrays(1, &bboxVao); bboxVao = 0; }
+    if (lightGizmoVbo != 0) { glDeleteBuffers(1, &lightGizmoVbo); lightGizmoVbo = 0; }
+    if (lightGizmoVao != 0) { glDeleteVertexArrays(1, &lightGizmoVao); lightGizmoVao = 0; }
 }
 
 bool SceneRenderer::init() {
@@ -171,6 +229,32 @@ bool SceneRenderer::init() {
         glBindVertexArray(bboxVao);
         glBindBuffer(GL_ARRAY_BUFFER, bboxVbo);
         glBufferData(GL_ARRAY_BUFFER, sizeof(cubeLines), cubeLines, GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+        glBindVertexArray(0);
+
+        // Octahedron diamond + 3 axis ticks for light gizmos (centered at origin, radius 1)
+        static const float gizmoLines[18 * 2 * 3] = {
+            // Upper pyramid edges
+             0, 1, 0,  1, 0, 0,   0, 1, 0, -1, 0, 0,   0, 1, 0,  0, 0, 1,   0, 1, 0,  0, 0,-1,
+            // Lower pyramid edges
+             0,-1, 0,  1, 0, 0,   0,-1, 0, -1, 0, 0,   0,-1, 0,  0, 0, 1,   0,-1, 0,  0, 0,-1,
+            // Equator
+             1, 0, 0,  0, 0, 1,   0, 0, 1, -1, 0, 0,  -1, 0, 0,  0, 0,-1,   0, 0,-1,  1, 0, 0,
+            // Ray/axis lines (6 segments: +X direction ray is longer for directional lights)
+            -1.5f, 0, 0,  1.5f, 0, 0,
+             0,-1.5f, 0,  0, 1.5f, 0,
+             0, 0,-1.5f,  0, 0, 1.5f,
+            // Extra directional indicator arrow along +X (vertices 30..35)
+             0, 0, 0,  4.0f, 0, 0,
+             4.0f, 0, 0,  3.2f, 0.5f, 0,
+             4.0f, 0, 0,  3.2f,-0.5f, 0
+        };
+        glGenVertexArrays(1, &lightGizmoVao);
+        glGenBuffers(1, &lightGizmoVbo);
+        glBindVertexArray(lightGizmoVao);
+        glBindBuffer(GL_ARRAY_BUFFER, lightGizmoVbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(gizmoLines), gizmoLines, GL_STATIC_DRAW);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
         glBindVertexArray(0);
@@ -363,6 +447,72 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
         baseNormalMat = glm::mat3(baseModel);
     }
 
+    // Upload NIF scene lights (NiAmbientLight, NiDirectionalLight & NiPointLight)
+    int numDir = 0;
+    int numPt = 0;
+    int numAmb = 0;
+    bool fileHasAmbientLight = false;
+    glm::vec3 ambientAccum(0.0f);
+    glm::vec3 dirDirs[RenderUniforms::MAX_DIR_LIGHTS];
+    glm::vec3 dirDiff[RenderUniforms::MAX_DIR_LIGHTS];
+    glm::vec3 dirAmb[RenderUniforms::MAX_DIR_LIGHTS];
+    glm::vec3 ptPos[RenderUniforms::MAX_POINT_LIGHTS];
+    glm::vec3 ptDiff[RenderUniforms::MAX_POINT_LIGHTS];
+    glm::vec3 ptAmb[RenderUniforms::MAX_POINT_LIGHTS];
+    glm::vec3 ptAtten[RenderUniforms::MAX_POINT_LIGHTS];
+
+    if (settings.useSceneLights) {
+        for (const auto& light : scene.lights) {
+            if (light.type == SceneLightType::Ambient) {
+                fileHasAmbientLight = true;
+            }
+            if (!light.enabled) continue;
+            if (light.type == SceneLightType::Ambient) {
+                ambientAccum += light.ambientColor * light.dimmer;
+                ++numAmb;
+            }
+            else if (light.type == SceneLightType::Directional) {
+                if (numDir >= RenderUniforms::MAX_DIR_LIGHTS) continue;
+                glm::vec3 d = settings.rotateZtoY ? (baseNormalMat * light.worldDirection) : light.worldDirection;
+                float len = glm::length(d);
+                d = (len > 1e-6f) ? (-d / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+                dirDirs[numDir] = d;
+                dirDiff[numDir] = light.diffuseColor * light.dimmer;
+                dirAmb[numDir] = light.ambientColor * light.dimmer;
+                ++numDir;
+            }
+            else if (light.type == SceneLightType::Point) {
+                if (numPt >= RenderUniforms::MAX_POINT_LIGHTS) continue;
+                glm::vec3 p = settings.rotateZtoY ? glm::vec3(baseModel * glm::vec4(light.worldPosition, 1.0f)) : light.worldPosition;
+                ptPos[numPt] = p;
+                ptDiff[numPt] = light.diffuseColor * light.dimmer;
+                ptAmb[numPt] = light.ambientColor * light.dimmer;
+                ptAtten[numPt] = glm::vec3(light.constantAttenuation, light.linearAttenuation, light.quadraticAttenuation);
+                ++numPt;
+            }
+        }
+    }
+
+    // If the file defines an Ambient light, keep the default shader headlight and fallback ambient off
+    int anyLight = (numDir > 0 || numPt > 0 || numAmb > 0 || fileHasAmbientLight) ? 1 : 0;
+    glm::vec3 finalAmbient = (fileHasAmbientLight || numAmb > 0) ? ambientAccum : glm::vec3(0.22f);
+    glUniform1i(uniforms.hasSceneLights, anyLight);
+    glUniform3fv(uniforms.sceneAmbient, 1, glm::value_ptr(finalAmbient));
+
+    glUniform1i(uniforms.numDirLights, numDir);
+    if (numDir > 0) {
+        glUniform3fv(uniforms.dirLightDirs, numDir, glm::value_ptr(dirDirs[0]));
+        glUniform3fv(uniforms.dirLightDiffuse, numDir, glm::value_ptr(dirDiff[0]));
+        glUniform3fv(uniforms.dirLightAmbient, numDir, glm::value_ptr(dirAmb[0]));
+    }
+    glUniform1i(uniforms.numPointLights, numPt);
+    if (numPt > 0) {
+        glUniform3fv(uniforms.pointLightPos, numPt, glm::value_ptr(ptPos[0]));
+        glUniform3fv(uniforms.pointLightDiffuse, numPt, glm::value_ptr(ptDiff[0]));
+        glUniform3fv(uniforms.pointLightAmbient, numPt, glm::value_ptr(ptAmb[0]));
+        glUniform3fv(uniforms.pointLightAtten, numPt, glm::value_ptr(ptAtten[0]));
+    }
+
     glm::mat4 viewProjBase = settings.rotateZtoY ? (viewProj * baseModel) : viewProj;
     glm::mat4 viewBase = settings.rotateZtoY ? (view * baseModel) : view;
 
@@ -425,6 +575,9 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
     auto applyMeshState = [&](const RenderableMesh& mesh, float targetCutoff, int targetAdditive) {
         glm::mat4 mvp = viewProjBase * mesh.transform;
         glUniformMatrix4fv(uniforms.mvp, 1, GL_FALSE, glm::value_ptr(mvp));
+
+        glm::mat4 worldModel = settings.rotateZtoY ? (baseModel * mesh.transform) : mesh.transform;
+        glUniformMatrix4fv(uniforms.model, 1, GL_FALSE, glm::value_ptr(worldModel));
 
         glm::mat3 normMat = settings.rotateZtoY ? (baseNormalMat * mesh.normalMatrix) : mesh.normalMatrix;
         glUniformMatrix3fv(uniforms.normalMatrix, 1, GL_FALSE, glm::value_ptr(normMat));
@@ -608,6 +761,47 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
         glLineWidth(2.0f);
         glBindVertexArray(bboxVao);
         glDrawArrays(GL_LINES, 0, 24);
+        glLineWidth(1.0f);
+    }
+
+    // Draw 3D wireframe light gizmos when enabled
+    if (settings.showLightGizmos && !scene.lights.empty() && lightGizmoVao != 0 && lineShader.id != 0) {
+        glm::vec3 sceneExtent = scene.getEffectiveMaxBound() - scene.getEffectiveMinBound();
+        float sceneDiag = glm::length(sceneExtent);
+        float gizmoScale = std::clamp(sceneDiag * 0.015f, 4.0f, 40.0f);
+
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glDisable(GL_BLEND);
+
+        lineShader.use();
+        glLineWidth(1.5f);
+        glBindVertexArray(lightGizmoVao);
+
+        for (const auto& light : scene.lights) {
+            if (light.type == SceneLightType::Ambient) continue;
+            glm::mat4 gModel = glm::translate(glm::mat4(1.0f), light.worldPosition);
+            if (light.type == SceneLightType::Directional) {
+                // Orient local +X axis along light.worldDirection
+                glm::vec3 xAxis = glm::normalize(light.worldDirection);
+                glm::vec3 upRef = (std::abs(xAxis.z) < 0.99f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+                glm::vec3 yAxis = glm::normalize(glm::cross(upRef, xAxis));
+                glm::vec3 zAxis = glm::cross(xAxis, yAxis);
+                glm::mat4 rot(1.0f);
+                rot[0] = glm::vec4(xAxis, 0.0f);
+                rot[1] = glm::vec4(yAxis, 0.0f);
+                rot[2] = glm::vec4(zAxis, 0.0f);
+                gModel = gModel * rot;
+            }
+            gModel = glm::scale(gModel, glm::vec3(gizmoScale));
+            glm::mat4 gMvp = viewProjBase * gModel;
+
+            glm::vec3 col = light.enabled ? glm::max(light.diffuseColor, glm::vec3(0.25f)) : glm::vec3(0.35f);
+            glUniformMatrix4fv(lineMvpLoc, 1, GL_FALSE, glm::value_ptr(gMvp));
+            glUniform4f(lineColorLoc, col.r, col.g, col.b, 1.0f);
+            glDrawArrays(GL_LINES, 0, light.type == SceneLightType::Directional ? 36 : 30);
+        }
         glLineWidth(1.0f);
     }
 

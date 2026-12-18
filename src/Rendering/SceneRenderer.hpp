@@ -15,13 +15,19 @@ struct RenderSettings
     bool useNormalsColor = false;
     bool enableTextures = true;
     bool showHidden = false;
+    bool useSceneLights = true;
+    bool showLightGizmos = false;
     float clearColor[4] = { 0.12f, 0.13f, 0.15f, 1.0f };
     glm::vec3 lightDir = glm::vec3(-0.4f, -1.0f, -0.6f);
 };
 
 struct RenderUniforms
 {
+    static constexpr int MAX_DIR_LIGHTS = 8;
+    static constexpr int MAX_POINT_LIGHTS = 32;
+
     GLint mvp = -1;
+    GLint model = -1;
     GLint normalMatrix = -1;
     GLint negLightDir = -1;
     GLint useNormalsColor = -1;
@@ -32,6 +38,20 @@ struct RenderUniforms
     GLint meshColor = -1;
     GLint isAdditive = -1;
     GLint alphaCutoff = -1;
+
+    GLint hasSceneLights = -1;
+    GLint sceneAmbient = -1;
+
+    GLint numDirLights = -1;
+    GLint dirLightDirs = -1;
+    GLint dirLightDiffuse = -1;
+    GLint dirLightAmbient = -1;
+
+    GLint numPointLights = -1;
+    GLint pointLightPos = -1;
+    GLint pointLightDiffuse = -1;
+    GLint pointLightAmbient = -1;
+    GLint pointLightAtten = -1;
 
     void init(GLuint prog);
 };
@@ -65,4 +85,6 @@ private:
     GLint lineColorLoc = -1;
     GLuint bboxVao = 0;
     GLuint bboxVbo = 0;
+    GLuint lightGizmoVao = 0;
+    GLuint lightGizmoVbo = 0;
 };

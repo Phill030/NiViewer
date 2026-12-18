@@ -24,6 +24,10 @@ bool containsCaseInsensitive(std::string_view haystack, std::string_view needleL
 
 const char* getNodeTypeIcon(const std::string& typeName) {
     if (typeName == "NiMesh" || typeName == "NiTriShape") return ICON_FA_CUBE;
+    if (typeName == "NiDirectionalLight") return ICON_FA_SUN;
+    if (typeName == "NiPointLight") return ICON_FA_LIGHTBULB;
+    if (typeName == "NiAmbientLight") return ICON_FA_CIRCLE_HALF_STROKE;
+    if (typeName == "NiTextureEffect") return ICON_FA_WAND_MAGIC_SPARKLES;
     if (typeName == "NiBillboardNode") return ICON_FA_IMAGE;
     if (typeName == "NiSortAdjustNode") return ICON_FA_LAYER_GROUP;
     if (typeName == "NiNode" || typeName.find("Node") != std::string::npos) return ICON_FA_FOLDER;
@@ -65,6 +69,12 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext
     }
     else if (node.typeName == "NiMesh" || node.typeName == "NiTriShape") {
         textColor = ImVec4(0.82f, 0.95f, 1.0f, 1.0f);
+    }
+    else if (node.typeName == "NiDirectionalLight" || node.typeName == "NiPointLight" || node.typeName == "NiAmbientLight") {
+        textColor = ImVec4(1.0f, 0.90f, 0.45f, 1.0f);
+    }
+    else if (node.typeName == "NiTextureEffect") {
+        textColor = ImVec4(0.65f, 0.95f, 0.85f, 1.0f);
     }
     else if (node.typeName == "NiBillboardNode" || node.typeName == "NiSortAdjustNode") {
         textColor = ImVec4(0.92f, 0.84f, 1.0f, 1.0f);
