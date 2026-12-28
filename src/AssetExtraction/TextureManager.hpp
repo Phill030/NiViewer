@@ -41,8 +41,15 @@ public:
                               const std::string& customTextureDir,
                               const std::string& modelDirectory);
 
+    GLuint getOrCreateCubeMap(NiFile& currentFile,
+                              const std::string& texturePath,
+                              int embeddedPixelDataIndex);
+
     GLuint getDefaultWhiteTexture() const { return defaultWhiteTexture; }
     GLuint getDefaultCheckerboardTexture() const { return defaultCheckerTexture; }
+
+    void setAllowHashFallback(bool allow) { allowHashFallback = allow; }
+    bool getAllowHashFallback() const { return allowHashFallback; }
 
     size_t getLoadedTextureCount() const { return loadedTextures.size(); }
     size_t getMissingTextureCount() const { return missingTextures.size(); }
@@ -56,16 +63,19 @@ private:
 
     std::unordered_map<std::string, GLuint> textureCache;
     std::unordered_map<int, GLuint> embeddedCache;
+    std::unordered_map<int, GLuint> cubeMapCache;
     std::vector<LoadedTextureInfo> loadedTextures;
     std::vector<std::string> missingTextures;
 
     // Cached directory filename index for O(1) texture path resolution
+    bool allowHashFallback = false;
     bool dirIndexBuilt = false;
     std::string indexedModelDir;
     std::string indexedCustomDir;
     std::vector<std::string> indexedSearchDirs;
     std::unordered_map<std::string, std::string> fileByNameLower;
     std::unordered_map<std::string, std::string> fileByStemLower;
+    std::unordered_map<std::string, std::string> fileByBaseStemLower;
 
     void ensureDirectoryIndex(const std::string& modelDir, const std::string& customDir);
 

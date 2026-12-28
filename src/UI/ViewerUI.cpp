@@ -1,11 +1,14 @@
 #include "ViewerUI.hpp"
 #include <imgui_internal.h>
+#include <algorithm>
+#include <cmath>
 
 ViewerUI::ViewerUI() {
     auto viewport = std::make_unique<ViewportView>();
     auto controls = std::make_unique<ViewerControlsView>();
     auto hierarchy = std::make_unique<SceneHierarchyView>();
     auto blocks = std::make_unique<BlockListView>();
+    auto animTimeline = std::make_unique<AnimationTimelineView>();
     auto zones = std::make_unique<ZoneExplorerView>();
     auto textures = std::make_unique<TexturePreviewView>();
 
@@ -13,6 +16,7 @@ ViewerUI::ViewerUI() {
     m_viewerControlsView = controls.get();
     m_sceneHierarchyView = hierarchy.get();
     m_blockListView = blocks.get();
+    m_animationTimelineView = animTimeline.get();
     m_zoneExplorerView = zones.get();
     m_texturePreviewView = textures.get();
 
@@ -23,6 +27,7 @@ ViewerUI::ViewerUI() {
     m_windows.push_back(std::move(controls));
     m_windows.push_back(std::move(hierarchy));
     m_windows.push_back(std::move(blocks));
+    m_windows.push_back(std::move(animTimeline));
     m_windows.push_back(std::move(zones));
     m_windows.push_back(std::move(textures));
 }
@@ -50,7 +55,8 @@ void ViewerUI::buildDefaultDockLayout(ImGuiID dockspaceId) {
     ImGui::DockBuilderDockWindow(m_viewerControlsView->getTitle(), dockRight);
     ImGui::DockBuilderDockWindow(m_texturePreviewView->getTitle(), dockRight);
 
-    // Bottom: Inspection / Block List
+    // Bottom: Inspection / Block List (+ Animation tabbed, Block List active initially)
+    ImGui::DockBuilderDockWindow(m_animationTimelineView->getTitle(), dockBottom);
     ImGui::DockBuilderDockWindow(m_blockListView->getTitle(), dockBottom);
 
     ImGui::DockBuilderFinish(dockspaceId);
@@ -100,6 +106,7 @@ void ViewerUI::renderMainMenuBar(GLFWwindow* window, const SceneData& sceneData)
                 m_sceneHierarchyView->setOpen(true);
                 m_viewerControlsView->setOpen(true);
                 m_blockListView->setOpen(true);
+                m_animationTimelineView->setOpen(true);
                 m_texturePreviewView->setOpen(true);
             }
             ImGui::EndMenu();
@@ -165,6 +172,12 @@ void ViewerUI::render(GLFWwindow* window,
         onExportAllTexturesPng,
         openTexturesFn,
         onExportBlockHex,
+        onLoadKfDialog,
+        onLoadKfmDialog,
+        onSelectKfmClip,
+        onClearExternalClip,
+        loadedKfm,
+        activeKfmClipIndex,
         m_exportStatusMessage,
         m_exportStatusIsError
     };
@@ -172,6 +185,31 @@ void ViewerUI::render(GLFWwindow* window,
     for (auto& win : m_windows) {
         if (win->isOpen()) {
             win->render(ctx, layoutCond);
+        }
+    }
+
+    // Advance animation clock every frame regardless of which tab is focused or open
+    if (sceneData.animations.scrubbing) {
+        sceneData.animations.hasPlayed = true;
+    }
+    if (sceneData.animations.playing && !sceneData.animations.scrubbing && !sceneData.animations.empty()) {
+        auto& anim = sceneData.animations;
+        anim.hasPlayed = true;
+        float startT = anim.startTime;
+        float stopT = (anim.stopTime > anim.startTime) ? anim.stopTime : (startT + 1.0f);
+        float dur = std::max(stopT - startT, 0.001f);
+        anim.currentTime += ImGui::GetIO().DeltaTime * anim.playbackSpeed;
+        if (anim.currentTime > stopT) {
+            if (anim.loop) {
+                anim.currentTime = startT + std::fmod(anim.currentTime - startT, dur);
+            }
+            else {
+                anim.currentTime = stopT;
+                anim.playing = false;
+            }
+        }
+        else if (anim.currentTime < startT) {
+            anim.currentTime = startT;
         }
     }
 

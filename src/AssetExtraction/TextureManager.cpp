@@ -89,6 +89,7 @@ void TextureManager::invalidateDirectoryIndex() {
     indexedSearchDirs.clear();
     fileByNameLower.clear();
     fileByStemLower.clear();
+    fileByBaseStemLower.clear();
 }
 
 void TextureManager::clear() {
@@ -105,6 +106,13 @@ void TextureManager::clear() {
         }
     }
     embeddedCache.clear();
+
+    for (auto& [idx, id] : cubeMapCache) {
+        if (id != 0) {
+            glDeleteTextures(1, &id);
+        }
+    }
+    cubeMapCache.clear();
     loadedTextures.clear();
     missingTextures.clear();
 }
@@ -196,6 +204,21 @@ void TextureManager::ensureDirectoryIndex(const std::string& modelDir, const std
     // Scan each unique existing directory ONCE and index texture filenames/stems
     fileByNameLower.reserve(4096);
     fileByStemLower.reserve(4096);
+    fileByBaseStemLower.reserve(4096);
+
+    auto stripHashSuffix = [](const std::string& stemLower) -> std::string {
+        size_t pos = stemLower.rfind("__");
+        if (pos == std::string::npos || pos == 0 || pos + 2 >= stemLower.size()) {
+            return {};
+        }
+        for (size_t i = pos + 2; i < stemLower.size(); ++i) {
+            if (!std::isxdigit(static_cast<unsigned char>(stemLower[i]))) {
+                return {};
+            }
+        }
+        return stemLower.substr(0, pos);
+    };
+
     for (const auto& dirStr : indexedSearchDirs) {
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(dirStr, fs::directory_options::skip_permission_denied, ec)) {
@@ -218,6 +241,19 @@ void TextureManager::ensureDirectoryIndex(const std::string& modelDir, const std
                 // Prefer .nif over other formats if existing entry is not .nif
                 if (toLowerCopy(fs::path(it->second).extension().string()) != ".nif") {
                     it->second = fullPath;
+                }
+            }
+
+            std::string baseStem = stripHashSuffix(stemLower);
+            if (!baseStem.empty()) {
+                auto bit = fileByBaseStemLower.find(baseStem);
+                if (bit == fileByBaseStemLower.end()) {
+                    fileByBaseStemLower.emplace(baseStem, fullPath);
+                }
+                else if (ext == ".nif") {
+                    if (toLowerCopy(fs::path(bit->second).extension().string()) != ".nif") {
+                        bit->second = fullPath;
+                    }
                 }
             }
         }
@@ -245,6 +281,28 @@ std::string TextureManager::resolveTextureFile(const std::string& rawPath,
     std::string stemLower = toLowerCopy(rawP.stem().string());
     if (auto it = fileByStemLower.find(stemLower); it != fileByStemLower.end()) {
         return it->second;
+    }
+
+    if (allowHashFallback) {
+        size_t pos = stemLower.rfind("__");
+        if (pos != std::string::npos && pos > 0 && pos + 2 < stemLower.size()) {
+            bool allHex = true;
+            for (size_t i = pos + 2; i < stemLower.size(); ++i) {
+                if (!std::isxdigit(static_cast<unsigned char>(stemLower[i]))) {
+                    allHex = false;
+                    break;
+                }
+            }
+            if (allHex) {
+                std::string baseStem = stemLower.substr(0, pos);
+                if (auto it = fileByBaseStemLower.find(baseStem); it != fileByBaseStemLower.end()) {
+                    return it->second;
+                }
+                if (auto it = fileByStemLower.find(baseStem); it != fileByStemLower.end()) {
+                    return it->second;
+                }
+            }
+        }
     }
 
     return "";
@@ -354,6 +412,116 @@ static GLuint uploadRawPixelDataToGL(PixelFormat pixelFormat,
     return texId;
 }
 
+static GLuint uploadCubeMapRawToGL(PixelFormat pixelFormat,
+                                   uint32_t numMipMaps,
+                                   const std::vector<MipMap>& mipMaps,
+                                   const std::vector<uint8_t>& pixelData,
+                                   uint32_t numFaces,
+                                   GLfloat maxAnisotropy) {
+    if (mipMaps.empty() || pixelData.empty() || numFaces == 0) {
+        return 0;
+    }
+
+    const uint32_t faceCount = (numFaces >= 6) ? 6u : 1u;
+    const size_t faceStride = pixelData.size() / numFaces;
+    if (faceStride == 0) return 0;
+
+    GLuint texId = 0;
+    glGenTextures(1, &texId);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, texId);
+
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (maxAnisotropy > 1.0f) {
+        glTexParameterf(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_ANISOTROPY_EXT, maxAnisotropy);
+    }
+
+    uint32_t maxLevelsUploaded = 0;
+    for (uint32_t dstFace = 0; dstFace < 6; ++dstFace) {
+        const uint32_t srcFace = (faceCount == 6) ? dstFace : 0u;
+        const size_t faceBase = static_cast<size_t>(srcFace) * faceStride;
+        const GLenum target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + dstFace;
+        uint32_t levelsUploaded = 0;
+
+        for (uint32_t level = 0; level < numMipMaps && level < mipMaps.size(); ++level) {
+            const auto& mm = mipMaps[level];
+            if (mm.width == 0 || mm.height == 0 || mm.offset >= faceStride) continue;
+            const uint8_t* dataPtr = pixelData.data() + faceBase + mm.offset;
+            const size_t availableBytes = faceStride - mm.offset;
+
+            if (pixelFormat == PixelFormat::PX_FMT_DXT1) {
+                uint32_t imageSize = std::max(1u, (mm.width + 3) / 4) * std::max(1u, (mm.height + 3) / 4) * 8;
+                if (imageSize <= availableBytes) {
+                    glCompressedTexImage2D(target, level, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+                                           mm.width, mm.height, 0, imageSize, dataPtr);
+                    levelsUploaded++;
+                }
+            }
+            else if (pixelFormat == PixelFormat::PX_FMT_DXT3) {
+                uint32_t imageSize = std::max(1u, (mm.width + 3) / 4) * std::max(1u, (mm.height + 3) / 4) * 16;
+                if (imageSize <= availableBytes) {
+                    glCompressedTexImage2D(target, level, GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
+                                           mm.width, mm.height, 0, imageSize, dataPtr);
+                    levelsUploaded++;
+                }
+            }
+            else if (pixelFormat == PixelFormat::PX_FMT_DXT5) {
+                uint32_t imageSize = std::max(1u, (mm.width + 3) / 4) * std::max(1u, (mm.height + 3) / 4) * 16;
+                if (imageSize <= availableBytes) {
+                    glCompressedTexImage2D(target, level, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
+                                           mm.width, mm.height, 0, imageSize, dataPtr);
+                    levelsUploaded++;
+                }
+            }
+            else if (pixelFormat == PixelFormat::PX_FMT_RGBA) {
+                size_t expectedSize = static_cast<size_t>(mm.width) * mm.height * 4;
+                if (expectedSize <= availableBytes) {
+                    glTexImage2D(target, level, GL_RGBA, mm.width, mm.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, dataPtr);
+                    levelsUploaded++;
+                }
+            }
+            else if (pixelFormat == PixelFormat::PX_FMT_RGB) {
+                size_t expectedSize = static_cast<size_t>(mm.width) * mm.height * 3;
+                if (expectedSize <= availableBytes) {
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    glTexImage2D(target, level, GL_RGB, mm.width, mm.height, 0, GL_RGB, GL_UNSIGNED_BYTE, dataPtr);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                    levelsUploaded++;
+                }
+            }
+        }
+        maxLevelsUploaded = std::max(maxLevelsUploaded, levelsUploaded);
+    }
+
+    if (maxLevelsUploaded == 0) {
+        glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+        glDeleteTextures(1, &texId);
+        return 0;
+    }
+
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 0);
+    bool isCompressed = (pixelFormat == PixelFormat::PX_FMT_DXT1 ||
+                         pixelFormat == PixelFormat::PX_FMT_DXT3 ||
+                         pixelFormat == PixelFormat::PX_FMT_DXT5);
+    if (maxLevelsUploaded > 1) {
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(maxLevelsUploaded - 1));
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    }
+    else if (!isCompressed) {
+        glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    }
+    else {
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
+
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    return texId;
+}
+
 GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
     return uploadRawPixelDataToGL(pixelData.pixelFormat, pixelData.numMipMaps, pixelData.mipMaps, pixelData.pixelData, maxAnisotropy);
 }
@@ -427,6 +595,21 @@ void TextureManager::loadSceneTextures(NiFile& currentFile,
         }
         if (mesh.hasGlowTexture) {
             registerExternalIfNeeded(mesh.glowTexturePath, mesh.glowEmbeddedPixelDataIndex);
+        }
+        if (mesh.hasDetailTexture) {
+            registerExternalIfNeeded(mesh.detailTexturePath, mesh.detailEmbeddedPixelDataIndex);
+        }
+    }
+    for (const auto& ps : scene.particleSystems) {
+        if (!ps.texturePath.empty() || ps.embeddedPixelDataIndex >= 0) {
+            registerExternalIfNeeded(ps.texturePath, ps.embeddedPixelDataIndex);
+        }
+    }
+    for (const auto& tr : scene.animations.tracks) {
+        if (tr.kind != AnimTrackKind::Flipbook) continue;
+        for (size_t i = 0; i < tr.flipSourcePaths.size(); ++i) {
+            int emb = (i < tr.flipEmbeddedIndices.size()) ? tr.flipEmbeddedIndices[i] : -1;
+            registerExternalIfNeeded(tr.flipSourcePaths[i], emb);
         }
     }
 
@@ -507,7 +690,7 @@ void TextureManager::loadSceneTextures(NiFile& currentFile,
         }
     }
 
-    // 4. Bind all mesh textures (embedded + cached external)
+    // 4. Bind all mesh textures and flipbook frames (embedded + cached external)
     for (auto& mesh : scene.meshes) {
         if (mesh.hasTexture) {
             mesh.textureId = getOrCreateTexture(currentFile, mesh.texturePath, mesh.embeddedPixelDataIndex, customTextureDir, modelDirectory);
@@ -515,11 +698,61 @@ void TextureManager::loadSceneTextures(NiFile& currentFile,
         if (mesh.hasGlowTexture) {
             mesh.glowTextureId = getOrCreateTexture(currentFile, mesh.glowTexturePath, mesh.glowEmbeddedPixelDataIndex, customTextureDir, modelDirectory);
         }
+        if (mesh.hasDetailTexture) {
+            mesh.detailTextureId = getOrCreateTexture(currentFile, mesh.detailTexturePath, mesh.detailEmbeddedPixelDataIndex, customTextureDir, modelDirectory);
+        }
     }
+    for (auto& tr : scene.animations.tracks) {
+        if (tr.kind != AnimTrackKind::Flipbook) continue;
+        tr.flipTextureIds.resize(tr.flipSourcePaths.size(), 0);
+        for (size_t i = 0; i < tr.flipSourcePaths.size(); ++i) {
+            int emb = (i < tr.flipEmbeddedIndices.size()) ? tr.flipEmbeddedIndices[i] : -1;
+            tr.flipTextureIds[i] = getOrCreateTexture(currentFile, tr.flipSourcePaths[i], emb, customTextureDir, modelDirectory);
+        }
+    }
+    for (auto& eff : scene.textureEffects) {
+        if (eff.isCubeMap) {
+            eff.texId = getOrCreateCubeMap(currentFile, eff.sourcePath, eff.embeddedPixelDataIndex);
+        }
+        else if (!eff.sourcePath.empty() || eff.embeddedPixelDataIndex >= 0) {
+            eff.texId = getOrCreateTexture(currentFile, eff.sourcePath, eff.embeddedPixelDataIndex, customTextureDir, modelDirectory);
+        }
+    }
+    for (auto& ps : scene.particleSystems) {
+        if (!ps.texturePath.empty() || ps.embeddedPixelDataIndex >= 0) {
+            ps.textureId = getOrCreateTexture(currentFile, ps.texturePath, ps.embeddedPixelDataIndex, customTextureDir, modelDirectory);
+        }
+    }
+    ++scene.version;
 
     auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tStart).count();
     std::cout << "Loaded " << loadedTextures.size() << " textures (" << missingTextures.size()
               << " missing) in " << elapsedMs << " ms.\n";
+}
+
+GLuint TextureManager::getOrCreateCubeMap(NiFile& currentFile,
+                                          const std::string& texturePath,
+                                          int embeddedPixelDataIndex) {
+    (void)texturePath;
+    if (embeddedPixelDataIndex < 0 || embeddedPixelDataIndex >= static_cast<int>(currentFile.blocks.size())) {
+        return 0;
+    }
+
+    auto it = cubeMapCache.find(embeddedPixelDataIndex);
+    if (it != cubeMapCache.end()) {
+        return it->second;
+    }
+
+    GLuint texId = 0;
+    if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(currentFile.blocks[embeddedPixelDataIndex])) {
+        texId = uploadCubeMapRawToGL(pTex->pixelFormat, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData, pTex->numFaces, maxAnisotropy);
+    }
+    else if (auto pxData = std::dynamic_pointer_cast<NiPixelData>(currentFile.blocks[embeddedPixelDataIndex])) {
+        texId = uploadCubeMapRawToGL(pxData->pixelFormat, pxData->numMipMaps, pxData->mipMaps, pxData->pixelData, pxData->numFaces, maxAnisotropy);
+    }
+
+    cubeMapCache[embeddedPixelDataIndex] = texId;
+    return texId;
 }
 
 GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,

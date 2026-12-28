@@ -10,6 +10,7 @@
 #include "Core/SceneTypes.hpp"
 #include "Rendering/SceneRenderer.hpp"
 #include "AssetExtraction/TextureManager.hpp"
+#include "AssetExtraction/KfmParser.hpp"
 #include "Core/Camera.hpp"
 #include "Core/Framebuffer.hpp"
 #include "UI/IViewerWindow.hpp"
@@ -18,6 +19,7 @@
 #include "UI/Views/ViewerControlsView.hpp"
 #include "UI/Views/SceneHierarchyView.hpp"
 #include "UI/Views/BlockListView.hpp"
+#include "UI/Views/AnimationTimelineView.hpp"
 #include "UI/Views/ZoneExplorerView.hpp"
 #include "UI/Views/TexturePreviewView.hpp"
 
@@ -36,6 +38,12 @@ public:
     std::function<void(GLuint, const std::string&)> onExportTexturePng;
     std::function<void()> onExportAllTexturesPng;
     std::function<void(const NifBlockEntry&)> onExportBlockHex;
+    std::function<void()> onLoadKfDialog;
+    std::function<void()> onLoadKfmDialog;
+    std::function<void(int)> onSelectKfmClip;
+    std::function<void()> onClearExternalClip;
+    KfmFile loadedKfm;
+    int activeKfmClipIndex = -1;
 
     void setExportStatus(bool success, const std::string& message) {
         m_exportStatusIsError = !success;
@@ -71,6 +79,7 @@ private:
     ViewerControlsView* m_viewerControlsView = nullptr;
     SceneHierarchyView* m_sceneHierarchyView = nullptr;
     BlockListView* m_blockListView = nullptr;
+    AnimationTimelineView* m_animationTimelineView = nullptr;
     ZoneExplorerView* m_zoneExplorerView = nullptr;
     TexturePreviewView* m_texturePreviewView = nullptr;
 

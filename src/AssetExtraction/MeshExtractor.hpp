@@ -42,7 +42,12 @@ private:
                                 const NiZBufferProperty* zbufProp,
                                 const NiMaterialProperty* matProp,
                                 bool hasVertexColors,
-                                SceneData& outScene);
+                                SceneData& outScene,
+                                int texturingPropBlockIndex = -1,
+                                int transformNodeIdx = -1,
+                                int materialPropBlockIndex = -1,
+                                bool isBillboard = false,
+                                uint8_t billboardMode = 0);
     static void traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, const glm::mat4& parentTransform,
                              SceneData& outScene, SceneNodeInfo* parentNodeInfo,
                              std::unordered_set<const NiAvObject*>& visitedObjects,
@@ -56,5 +61,10 @@ private:
                              bool parentHasTexturingOrShaderLighting = false,
                              std::shared_ptr<NiAlphaProperty> parentAlphaProperty = nullptr,
                              std::shared_ptr<NiZBufferProperty> parentZBufferProperty = nullptr,
-                             std::shared_ptr<NiMaterialProperty> parentMaterialProperty = nullptr);
+                             std::shared_ptr<NiMaterialProperty> parentMaterialProperty = nullptr,
+                             int parentTexturingPropBlockIndex = -1,
+                             int parentTransformNodeIdx = -1,
+                             int parentMaterialPropBlockIndex = -1,
+                             bool parentIsBillboard = false,
+                             uint8_t parentBillboardMode = 0);
 };

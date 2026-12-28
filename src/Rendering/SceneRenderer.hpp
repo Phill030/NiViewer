@@ -14,6 +14,7 @@ struct RenderSettings
     bool rotateZtoY = true;
     bool useNormalsColor = false;
     bool enableTextures = true;
+    bool fallbackHashlessTextures = false;
     bool showHidden = false;
     bool useSceneLights = true;
     bool showLightGizmos = false;
@@ -26,16 +27,32 @@ struct RenderUniforms
     static constexpr int MAX_DIR_LIGHTS = 8;
     static constexpr int MAX_POINT_LIGHTS = 32;
 
-    GLint mvp = -1;
+    GLint viewProj = -1;
     GLint model = -1;
     GLint normalMatrix = -1;
+    GLint uvTransform = -1;
+    GLint glowUvTransform = -1;
+    GLint uvAnimFlags = -1;
     GLint negLightDir = -1;
     GLint useNormalsColor = -1;
     GLint diffuseTexture = -1;
     GLint glowTexture = -1;
+    GLint detailTexture = -1;
     GLint hasTexture = -1;
     GLint hasGlowTexture = -1;
+    GLint hasDetailTexture = -1;
+    GLint detailUvScale = -1;
+    GLint detailUvTranslate = -1;
+    GLint envCubeMap = -1;
+    GLint envSphereMap = -1;
+    GLint envMapMode = -1;
+    GLint cameraPos = -1;
     GLint meshColor = -1;
+    GLint materialTint = -1;
+    GLint materialEmissive = -1;
+    GLint materialAlpha = -1;
+    GLint isSkinned = -1;
+    GLint boneMatrices = -1;
     GLint isAdditive = -1;
     GLint alphaCutoff = -1;
 
@@ -87,4 +104,6 @@ private:
     GLuint bboxVbo = 0;
     GLuint lightGizmoVao = 0;
     GLuint lightGizmoVbo = 0;
+    GLuint particleVao = 0;
+    GLuint particleVbo = 0;
 };

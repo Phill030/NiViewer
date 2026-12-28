@@ -7,6 +7,7 @@
 #include "Core/Framebuffer.hpp"
 #include "Rendering/SceneRenderer.hpp"
 #include "AssetExtraction/TextureManager.hpp"
+#include "AssetExtraction/KfmParser.hpp"
 
 struct GLFWwindow;
 
@@ -34,6 +35,12 @@ struct ViewerContext
     std::function<void()>& onExportAllTexturesPng;
     std::function<void()>& onOpenTexturesWindow;
     std::function<void(const NifBlockEntry&)>& onExportBlockHex;
+    std::function<void()>& onLoadKfDialog;
+    std::function<void()>& onLoadKfmDialog;
+    std::function<void(int)>& onSelectKfmClip;
+    std::function<void()>& onClearExternalClip;
+    const KfmFile& loadedKfm;
+    int activeKfmClipIndex;
 
     const std::string& exportStatusMessage;
     bool exportStatusIsError;

@@ -21,6 +21,9 @@ private:
 
     int m_scrollTargetBlockIndex = -1;
     std::unordered_set<int> m_expandAncestorBlocks;
+    float m_clipMinY = -1e9f;
+    float m_clipMaxY = 1e9f;
+    float m_textLineH = 13.0f;
 
     void renderTreeNode(const SceneNodeInfo& node, ViewerContext& ctx);
     void renderMeshList(ViewerContext& ctx);

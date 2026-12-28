@@ -1,13 +1,42 @@
 #include "MeshExtractor.hpp"
 #include "Core/NiFile.hpp"
 #include "Blocks/NiNode.hpp"
+#include "Blocks/NiBillboardNode.hpp"
 #include "Blocks/NiLight.hpp"
 #include "Blocks/NiAmbientLight.hpp"
 #include "Blocks/NiDirectionalLight.hpp"
 #include "Blocks/NiPointLight.hpp"
 #include "Blocks/NiTextureEffect.hpp"
 #include "Blocks/NiTriShape.hpp"
+#include "Blocks/NiTriStrips.hpp"
 #include "Blocks/NiMesh.hpp"
+#include "Blocks/Animation/NiPSParticleSystem.hpp"
+#include "Blocks/Animation/NiPSMeshParticleSystem.hpp"
+#include "Blocks/Animation/NiPSBoxEmitter.hpp"
+#include "Blocks/Animation/NiPSSimulator.hpp"
+#include "Blocks/Animation/NiPSSimulatorForcesStep.hpp"
+#include "Blocks/Animation/NiPSGravityForce.hpp"
+#include "Blocks/Animation/NiPSEmitterRadiusCtlr.hpp"
+#include "Blocks/Animation/NiPSEmitterSpeedCtlr.hpp"
+#include "Blocks/Animation/NiSkinningMeshModifier.hpp"
+#include "Blocks/Animation/NiFloatExtraDataController.hpp"
+#include "Blocks/Animation/NiTransformController.hpp"
+#include "Blocks/Animation/NiTextureTransformController.hpp"
+#include "Blocks/Animation/NiMorphWeightsController.hpp"
+#include "Blocks/Animation/NiMaterialColorController.hpp"
+#include "Blocks/Animation/NiFlipController.hpp"
+#include "Blocks/Animation/NiAlphaController.hpp"
+#include "Blocks/Animation/NiLightDimmerController.hpp"
+#include "Blocks/Animation/NiVisController.hpp"
+#include "Blocks/Animation/NiPoint3Interpolator.hpp"
+#include "Blocks/Animation/NiTransformInterpolator.hpp"
+#include "Blocks/Animation/NiPathInterpolator.hpp"
+#include "Blocks/Animation/NiFloatInterpolator.hpp"
+#include "Blocks/Animation/NiBoolInterpolator.hpp"
+#include "Blocks/Data/NiBoolData.hpp"
+#include "Blocks/Data/NiTransformData.hpp"
+#include "Blocks/Data/NiFloatData.hpp"
+#include "Blocks/Data/NiPosData.hpp"
 #include "Blocks/NiSourceTexture.hpp"
 #include "Blocks/NiSourceCubeMap.hpp"
 #include "Blocks/Property/NiTexturingProperty.hpp"
@@ -16,21 +45,29 @@
 #include "Blocks/Property/NiZBufferProperty.hpp"
 #include "Blocks/NiDataStream.hpp"
 #include "Blocks/Data/NiStringExtraData.hpp"
+#include "Blocks/Data/NiTextKeyExtraData.hpp"
 #include "Blocks/Data/NiColorExtraData.hpp"
 #include "Blocks/Data/NiTriShapeData.hpp"
+#include "Blocks/Data/NiTriStripsData.hpp"
 #include "Blocks/DataStreamData/DataStreamPosition.hpp"
 #include "Blocks/DataStreamData/DataStreamMorphPosition.hpp"
 #include "Blocks/DataStreamData/DataStreamNormal.hpp"
 #include "Blocks/DataStreamData/DataStreamTexCoord.hpp"
+#include "Blocks/DataStreamData/DataStreamBlendIndices.hpp"
+#include "Blocks/DataStreamData/DataStreamBlendWeight.hpp"
+#include "Blocks/DataStreamData/DataStreamBonePalette.hpp"
 #include "Blocks/DataStreamData/DataStreamColor.hpp"
 #include "Blocks/DataStreamData/DataStreamIndex.hpp"
 #include "Blocks/Data/NiPixelData.hpp"
 #include "Blocks/Data/NiPersistentSrcTextureRendererData.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <unordered_map>
 #include <unordered_set>
 #include <iostream>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -89,12 +126,22 @@ void MeshExtractor::uploadMeshToGPU(const std::string& name,
                                     const NiZBufferProperty* zbufProp,
                                     const NiMaterialProperty* matProp,
                                     bool hasVertexColors,
-                                    SceneData& outScene) {
+                                    SceneData& outScene,
+                                    int texturingPropBlockIndex,
+                                    int transformNodeIdx,
+                                    int materialPropBlockIndex,
+                                    bool isBillboard,
+                                    uint8_t billboardMode) {
     if (vertices.empty() || indices.empty()) return;
 
     RenderableMesh mesh;
     mesh.name = name.empty() ? "Mesh_" + std::to_string(outScene.meshes.size()) : name;
     mesh.blockIndex = blockIndex;
+    mesh.transformNodeIdx = transformNodeIdx;
+    mesh.texturingPropBlockIndex = texturingPropBlockIndex;
+    mesh.materialPropBlockIndex = materialPropBlockIndex;
+    mesh.isBillboard = isBillboard;
+    mesh.billboardMode = billboardMode;
     mesh.objectGroupBlockIndex = (objectGroupBlockIndex >= 0) ? objectGroupBlockIndex : blockIndex;
     mesh.objectGroupName = !objectGroupName.empty() ? objectGroupName : mesh.name;
     mesh.vertices = vertices;
@@ -106,6 +153,16 @@ void MeshExtractor::uploadMeshToGPU(const std::string& name,
     }
     else {
         mesh.normalMatrix = glm::mat3(1.0f);
+    }
+    {
+        static const glm::mat4 kBaseZtoY = glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+        static const glm::mat3 kBaseNormZtoY = glm::mat3(kBaseZtoY);
+        glm::mat4 zToYModel = kBaseZtoY * worldTransform;
+        glm::mat3 zToYNorm = kBaseNormZtoY * mesh.normalMatrix;
+        std::memcpy(mesh.modelMatCols, glm::value_ptr(worldTransform), sizeof(float) * 16);
+        std::memcpy(mesh.modelMatZtoYCols, glm::value_ptr(zToYModel), sizeof(float) * 16);
+        std::memcpy(mesh.normalMatCols, glm::value_ptr(mesh.normalMatrix), sizeof(float) * 9);
+        std::memcpy(mesh.normalMatZtoYCols, glm::value_ptr(zToYNorm), sizeof(float) * 9);
     }
     mesh.texturePath = texturePath;
     mesh.embeddedPixelDataIndex = embeddedPixelDataIndex;
@@ -239,35 +296,8 @@ void MeshExtractor::uploadMeshToGPU(const std::string& name,
         mesh.worldCenter = glm::vec3(worldTransform[3]);
     }
 
-    glGenVertexArrays(1, &mesh.vao);
-    glGenBuffers(1, &mesh.vbo);
-    glGenBuffers(1, &mesh.ebo);
-
-    glBindVertexArray(mesh.vao);
-
-    glBindBuffer(GL_ARRAY_BUFFER, mesh.vbo);
-    glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(), GL_STATIC_DRAW);
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(uint32_t), indices.data(), GL_STATIC_DRAW);
-
-    // 0: Position
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, position));
-
-    // 1: Normal
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, normal));
-
-    // 2: TexCoord
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, texCoords));
-
-    // 3: Color
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, color));
-
-    glBindVertexArray(0);
+    // Individual VAOs/VBOs/EBOs are no longer allocated per mesh; a single shared scene VAO/VBO/EBO
+    // is built once at the end of MeshExtractor::extractScene for minimal OpenGL driver overhead.
 
     // Vary the mesh base color slightly to distinguish submeshes
     float hue = std::fmod(outScene.meshes.size() * 0.618033988749895f, 1.0f);
@@ -293,7 +323,12 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                                  bool parentHasTexturingOrShaderLighting,
                                  std::shared_ptr<NiAlphaProperty> parentAlphaProperty,
                                  std::shared_ptr<NiZBufferProperty> parentZBufferProperty,
-                                 std::shared_ptr<NiMaterialProperty> parentMaterialProperty) {
+                                 std::shared_ptr<NiMaterialProperty> parentMaterialProperty,
+                                 int parentTexturingPropBlockIndex,
+                                 int parentTransformNodeIdx,
+                                 int parentMaterialPropBlockIndex,
+                                 bool parentIsBillboard,
+                                 uint8_t parentBillboardMode) {
     if (!obj) return;
     if (!visitedObjects.insert(obj).second) {
         return;
@@ -301,6 +336,33 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
 
     glm::mat4 localTransform = getLocalTransform(*obj);
     glm::mat4 currentTransform = parentTransform * localTransform;
+
+    // Record flat parent-before-child transform hierarchy node for runtime animation
+    int myTransformNodeIdx = static_cast<int>(outScene.transformNodes.size());
+    {
+        SceneTransformNode tn;
+        tn.blockIndex = blockIndex;
+        tn.parentNodeIdx = parentTransformNodeIdx;
+        tn.bindPos = glm::vec3(obj->translation.x, obj->translation.y, obj->translation.z);
+        glm::mat3 rotMat(1.0f);
+        for (int col = 0; col < 3; ++col) {
+            for (int row = 0; row < 3; ++row) {
+                rotMat[col][row] = obj->rotation.m[col][row];
+            }
+        }
+        tn.bindRot = glm::normalize(glm::quat_cast(rotMat));
+        tn.bindScale = (obj->scale != 0.0f) ? obj->scale : 1.0f;
+        tn.bindLocal = localTransform;
+        std::memcpy(tn.bindLocalCols, glm::value_ptr(localTransform), sizeof(float) * 16);
+        std::memcpy(tn.bindWorldCols, glm::value_ptr(currentTransform), sizeof(float) * 16);
+        outScene.transformNodes.push_back(tn);
+        if (blockIndex >= 0 && static_cast<size_t>(blockIndex) < outScene.blockToTransformNode.size()) {
+            outScene.blockToTransformNode[blockIndex] = myTransformNodeIdx;
+        }
+        if (!obj->name.empty() && outScene.nodeNameToBlockIndex.find(obj->name) == outScene.nodeNameToBlockIndex.end()) {
+            outScene.nodeNameToBlockIndex[obj->name] = blockIndex;
+        }
+    }
 
     // Node flag bit 0: Hidden (least significant bit)
     bool nodeFlagHidden = (obj->flags & 0x0001) != 0;
@@ -330,6 +392,8 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
     std::shared_ptr<NiAlphaProperty> alphaProperty = parentAlphaProperty;
     std::shared_ptr<NiZBufferProperty> zbufferProperty = parentZBufferProperty;
     std::shared_ptr<NiMaterialProperty> materialProperty = parentMaterialProperty;
+    int texturingPropBlockIndex = parentTexturingPropBlockIndex;
+    int materialPropBlockIndex = parentMaterialPropBlockIndex;
 
     for (uint32_t propIdx : obj->properties) {
         if (propIdx < file.blocks.size() && file.blocks[propIdx]) {
@@ -341,9 +405,11 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
             }
             if (auto mp = dynamic_pointer_cast<NiMaterialProperty>(file.blocks[propIdx])) {
                 materialProperty = mp;
+                materialPropBlockIndex = static_cast<int>(propIdx);
             }
             if (auto texProp = dynamic_pointer_cast<NiTexturingProperty>(file.blocks[propIdx])) {
                 hasTexturingOrShaderLighting = true;
+                texturingPropBlockIndex = static_cast<int>(propIdx);
                 const std::optional<TexDesc>* primaryTexDesc = nullptr;
                 if (texProp->hasBaseTexture && texProp->baseTexture) {
                     primaryTexDesc = &texProp->baseTexture;
@@ -412,6 +478,13 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
     }
 
     if (auto node = dynamic_cast<NiNode*>(obj)) {
+        bool isBillboard = parentIsBillboard;
+        uint8_t billboardMode = parentBillboardMode;
+        if (auto bbNode = dynamic_cast<NiBillboardNode*>(node)) {
+            if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiBillboardNode";
+            isBillboard = true;
+            billboardMode = static_cast<uint8_t>(static_cast<uint16_t>(bbNode->billboardMode) & 0x7u);
+        }
         if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiNode";
 
         int nextGroupBlockIndex = objectGroupBlockIndex;
@@ -429,17 +502,54 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                              texturePath, embeddedPixelDataIndex,
                              glowTexturePath, glowEmbeddedPixelDataIndex,
                              isHiddenByFlag, hasTexturingOrShaderLighting,
-                             alphaProperty, zbufferProperty, materialProperty);
+                             alphaProperty, zbufferProperty, materialProperty,
+                             texturingPropBlockIndex, myTransformNodeIdx, materialPropBlockIndex,
+                             isBillboard, billboardMode);
             }
         }
     }
-    else if (auto triShape = dynamic_cast<NiTriShape*>(obj)) {
-        if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiTriShape";
+    else if (auto triGeom = dynamic_cast<NiTriBasedGeom*>(obj)) {
+        if (nodeInfo.typeName.empty()) {
+            nodeInfo.typeName = dynamic_cast<NiTriStrips*>(obj) ? "NiTriStrips" : "NiTriShape";
+        }
         bool isHiddenByMissingProperty = !hasTexturingOrShaderLighting;
         bool isHidden = isHiddenByFlag || isHiddenByMissingProperty;
 
-        auto triData = dynamic_cast<NiTriShapeData*>(triShape->data.getReference(file));
-        if (triData && triData->hasVertices && triData->hasTriangles) {
+        auto geomDataRef = triGeom->data.getReference(file);
+        auto triShapeData = dynamic_cast<NiTriShapeData*>(geomDataRef);
+        auto triStripsData = dynamic_cast<NiTriStripsData*>(geomDataRef);
+        NiTriBasedGeomData* triData = triShapeData ? static_cast<NiTriBasedGeomData*>(triShapeData)
+                                                   : static_cast<NiTriBasedGeomData*>(triStripsData);
+
+        std::vector<uint32_t> indices;
+        bool hasGeomIndices = false;
+        if (triShapeData && triShapeData->hasTriangles) {
+            indices.reserve(triShapeData->triangles.size() * 3);
+            for (const auto& tri : triShapeData->triangles) {
+                indices.push_back(tri.v1);
+                indices.push_back(tri.v2);
+                indices.push_back(tri.v3);
+            }
+            hasGeomIndices = !indices.empty();
+        }
+        else if (triStripsData && triStripsData->hasPoints) {
+            indices.reserve(static_cast<size_t>(triStripsData->numTriangles) * 3);
+            for (const auto& strip : triStripsData->points) {
+                if (strip.size() < 3) continue;
+                for (size_t i = 0; i + 2 < strip.size(); ++i) {
+                    uint16_t a = strip[i];
+                    uint16_t b = (i & 1) ? strip[i + 2] : strip[i + 1];
+                    uint16_t c = (i & 1) ? strip[i + 1] : strip[i + 2];
+                    if (a == b || b == c || a == c) continue;
+                    indices.push_back(a);
+                    indices.push_back(b);
+                    indices.push_back(c);
+                }
+            }
+            hasGeomIndices = !indices.empty();
+        }
+
+        if (triData && triData->hasVertices && hasGeomIndices) {
             std::vector<Vertex> vertices;
             vertices.resize(triData->numVertices);
 
@@ -468,16 +578,19 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
 
             // Compute missing normals from triangle faces
             if (!triData->hasNormals || triData->normals.empty()) {
-                for (const auto& tri : triData->triangles) {
-                    if (tri.v1 < vertices.size() && tri.v2 < vertices.size() && tri.v3 < vertices.size()) {
-                        glm::vec3 edge1 = vertices[tri.v2].position - vertices[tri.v1].position;
-                        glm::vec3 edge2 = vertices[tri.v3].position - vertices[tri.v1].position;
+                for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+                    uint32_t i0 = indices[i];
+                    uint32_t i1 = indices[i + 1];
+                    uint32_t i2 = indices[i + 2];
+                    if (i0 < vertices.size() && i1 < vertices.size() && i2 < vertices.size()) {
+                        glm::vec3 edge1 = vertices[i1].position - vertices[i0].position;
+                        glm::vec3 edge2 = vertices[i2].position - vertices[i0].position;
                         glm::vec3 faceNorm = glm::cross(edge1, edge2);
                         if (glm::length(faceNorm) > 1e-6f) {
                             faceNorm = glm::normalize(faceNorm);
-                            vertices[tri.v1].normal += faceNorm;
-                            vertices[tri.v2].normal += faceNorm;
-                            vertices[tri.v3].normal += faceNorm;
+                            vertices[i0].normal += faceNorm;
+                            vertices[i1].normal += faceNorm;
+                            vertices[i2].normal += faceNorm;
                         }
                     }
                 }
@@ -488,22 +601,104 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                 }
             }
 
-            std::vector<uint32_t> indices;
-            indices.reserve(triData->triangles.size() * 3);
-            for (const auto& tri : triData->triangles) {
-                indices.push_back(tri.v1);
-                indices.push_back(tri.v2);
-                indices.push_back(tri.v3);
-            }
-
             bool hasVertColors = triData->hasVertexColors && !triData->vertexColors.empty();
-            uploadMeshToGPU(triShape->name, blockIndex, objectGroupBlockIndex, objectGroupName,
+            uploadMeshToGPU(triGeom->name, blockIndex, objectGroupBlockIndex, objectGroupName,
                             vertices, indices, currentTransform,
                             texturePath, embeddedPixelDataIndex,
                             glowTexturePath, glowEmbeddedPixelDataIndex,
                             isHidden, isHiddenByFlag, isHiddenByMissingProperty,
                             alphaProperty.get(), zbufferProperty.get(), materialProperty.get(),
-                            hasVertColors, outScene);
+                            hasVertColors, outScene, texturingPropBlockIndex, myTransformNodeIdx, materialPropBlockIndex,
+                            parentIsBillboard, parentBillboardMode);
+            if (!outScene.meshes.empty() && texturingPropBlockIndex >= 0 && texturingPropBlockIndex < static_cast<int>(file.blocks.size())) {
+                if (auto tp = dynamic_pointer_cast<NiTexturingProperty>(file.blocks[texturingPropBlockIndex])) {
+                    if (tp->hasDetailTexture && tp->detailTexture) {
+                        int dSrcIdx = tp->detailTexture->source.value;
+                        if (dSrcIdx >= 0 && dSrcIdx < static_cast<int>(file.blocks.size()) && file.blocks[dSrcIdx]) {
+                            if (auto srcTex = dynamic_pointer_cast<NiSourceTexture>(file.blocks[dSrcIdx])) {
+                                auto& m = outScene.meshes.back();
+                                m.detailTexturePath = srcTex->filePath;
+                                if (srcTex->unknownLink >= 0 && srcTex->unknownLink < static_cast<int>(file.blocks.size())) {
+                                    if (dynamic_pointer_cast<NiPixelData>(file.blocks[srcTex->unknownLink]) ||
+                                        dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(file.blocks[srcTex->unknownLink])) {
+                                        m.detailEmbeddedPixelDataIndex = srcTex->unknownLink;
+                                    }
+                                }
+                                m.hasDetailTexture = (!m.detailTexturePath.empty() || m.detailEmbeddedPixelDataIndex >= 0);
+                                if (tp->detailTexture->hasTextureTransform && tp->detailTexture->textureTransform) {
+                                    m.detailUvTranslate = glm::vec2(tp->detailTexture->textureTransform->translation.u,
+                                                                    tp->detailTexture->textureTransform->translation.v);
+                                    m.detailUvScale = glm::vec2(tp->detailTexture->textureTransform->scale.u,
+                                                                tp->detailTexture->textureTransform->scale.v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    else if (dynamic_cast<NiPSMeshParticleSystem*>(obj)) {
+        if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiPSMeshParticleSystem";
+    }
+    else if (auto ps = dynamic_cast<NiPSParticleSystem*>(obj)) {
+        if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiPSParticleSystem";
+        SceneParticleSystem sps;
+        sps.name = ps->name.empty() ? ("ParticleSys_" + std::to_string(blockIndex)) : ps->name;
+        sps.blockIndex = blockIndex;
+        sps.transformNodeIdx = myTransformNodeIdx;
+        sps.worldPosition = glm::vec3(currentTransform[3]);
+        sps.maxParticles = std::min<uint32_t>(std::max<uint32_t>(ps->maxNumParticles, 8u), 128u);
+        sps.texturePath = texturePath;
+        sps.embeddedPixelDataIndex = embeddedPixelDataIndex;
+        sps.isAdditive = alphaProperty ? (alphaProperty->alphaBlend() && (alphaProperty->destBlend() == AlphaFunction::ONE || alphaProperty->srcBlend() == AlphaFunction::ONE)) : true;
+
+        // Read first attached emitter (NiPSEmitter / NiPSBoxEmitter)
+        for (int32_t emIdx : ps->emitters) {
+            if (emIdx >= 0 && emIdx < static_cast<int>(file.blocks.size()) && file.blocks[emIdx]) {
+                if (auto em = dynamic_pointer_cast<NiPSEmitter>(file.blocks[emIdx])) {
+                    sps.speed = std::isfinite(em->speed) ? em->speed : 30.0f;
+                    sps.speedVar = std::isfinite(em->speedVar) ? em->speedVar : 0.0f;
+                    sps.lifeSpan = (std::isfinite(em->lifeSpan) && em->lifeSpan > 0.05f) ? em->lifeSpan : 2.0f;
+                    sps.lifeSpanVar = std::isfinite(em->lifeSpanVar) ? em->lifeSpanVar : 0.0f;
+                    sps.initialSize = (std::isfinite(em->initialSize) && em->initialSize > 0.01f) ? em->initialSize : 10.0f;
+                    sps.sizeVar = std::isfinite(em->sizeVar) ? em->sizeVar : 0.0f;
+                    sps.color = glm::vec4(em->initialColorR / 255.0f, em->initialColorG / 255.0f,
+                                          em->initialColorB / 255.0f, em->initialColorA / 255.0f);
+                }
+                if (auto bem = dynamic_pointer_cast<NiPSBoxEmitter>(file.blocks[emIdx])) {
+                    sps.boxSize = glm::vec3(bem->boxSize.x, bem->boxSize.y, bem->boxSize.z);
+                }
+                break;
+            }
+        }
+
+        // Read first gravity force from attached NiPSSimulator
+        if (ps->simulator >= 0 && ps->simulator < static_cast<int>(file.blocks.size()) && file.blocks[ps->simulator]) {
+            if (auto sim = dynamic_pointer_cast<NiPSSimulator>(file.blocks[ps->simulator])) {
+                for (const auto& stepRef : sim->simulationSteps) {
+                    int sIdx = stepRef.value;
+                    if (sIdx < 0 || sIdx >= static_cast<int>(file.blocks.size()) || !file.blocks[sIdx]) continue;
+                    if (auto fStep = dynamic_pointer_cast<NiPSSimulatorForcesStep>(file.blocks[sIdx])) {
+                        for (int32_t fIdx : fStep->forces) {
+                            if (fIdx < 0 || fIdx >= static_cast<int>(file.blocks.size()) || !file.blocks[fIdx]) continue;
+                            if (auto grav = dynamic_pointer_cast<NiPSGravityForce>(file.blocks[fIdx])) {
+                                if (grav->active) {
+                                    glm::vec3 gDir(grav->gravityAxis.x, grav->gravityAxis.y, grav->gravityAxis.z);
+                                    float gl = glm::length(gDir);
+                                    if (gl > 1e-5f) sps.gravityDir = gDir / gl;
+                                    sps.gravityStrength = std::isfinite(grav->strength) ? grav->strength : 0.0f;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!isHiddenByFlag) {
+            outScene.particleSystems.push_back(std::move(sps));
         }
     }
     else if (auto meshObj = dynamic_cast<NiMesh*>(obj)) {
@@ -740,7 +935,156 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                             glowTexturePath, glowEmbeddedPixelDataIndex,
                             isHidden, isHiddenByFlag, isHiddenByMissingProperty,
                             alphaProperty.get(), zbufferProperty.get(), materialProperty.get(),
-                            hasVertColors, outScene);
+                            hasVertColors, outScene, texturingPropBlockIndex, myTransformNodeIdx, materialPropBlockIndex,
+                            parentIsBillboard, parentBillboardMode);
+
+            // Check for NiSkinningMeshModifier + BLENDWEIGHT/BLENDINDICES/BONE_PALETTE streams
+            if (!outScene.meshes.empty() && !meshObj->modifiers.empty()) {
+                std::shared_ptr<NiSkinningMeshModifier> skinMod;
+                for (int modIdx : meshObj->modifiers) {
+                    if (modIdx >= 0 && modIdx < static_cast<int>(file.blocks.size()) && file.blocks[modIdx]) {
+                        if (auto sm = std::dynamic_pointer_cast<NiSkinningMeshModifier>(file.blocks[modIdx])) {
+                            skinMod = sm;
+                            break;
+                        }
+                    }
+                }
+                if (skinMod && skinMod->numBones > 0) {
+                    std::vector<std::array<float, 4>> rawWeights;
+                    std::vector<std::array<uint16_t, 4>> rawIndices;
+                    std::vector<uint16_t> bonePalette;
+                    const DataStreamRef* bpRef = nullptr;
+                    const NiDataStream* bpStream = nullptr;
+                    const DataStreamRef* biRef = nullptr;
+                    const NiDataStream* biStream = nullptr;
+
+                    for (const auto& dsRef : meshObj->dataStreams) {
+                        auto ds = dsRef.stream.getReference(file);
+                        if (!ds) continue;
+                        for (const auto& s : ds->semanticData) {
+                            if (auto bw = dynamic_cast<DataStreamBlendWeight*>(s.get())) {
+                                rawWeights = bw->values;
+                            }
+                            else if (auto bi = dynamic_cast<DataStreamBlendIndices*>(s.get())) {
+                                rawIndices = bi->values;
+                                biRef = &dsRef;
+                                biStream = ds;
+                            }
+                            else if (auto bp = dynamic_cast<DataStreamBonePalette*>(s.get())) {
+                                bonePalette = bp->values;
+                                bpRef = &dsRef;
+                                bpStream = ds;
+                            }
+                        }
+                    }
+
+                    auto niXformToMat4 = [](const NiTransform& nt) -> glm::mat4 {
+                        glm::mat4 T = glm::translate(glm::mat4(1.0f),
+                            glm::vec3(nt.translation.x, nt.translation.y, nt.translation.z));
+                        glm::mat4 R(1.0f);
+                        for (int col = 0; col < 3; ++col) {
+                            for (int row = 0; row < 3; ++row) {
+                                R[col][row] = nt.rotation.m[col][row];
+                            }
+                        }
+                        float s = (nt.scale != 0.0f) ? nt.scale : 1.0f;
+                        return T * R * glm::scale(glm::mat4(1.0f), glm::vec3(s));
+                    };
+
+                    if (!rawWeights.empty() && !rawIndices.empty() &&
+                        rawWeights.size() == vertices.size() && rawIndices.size() == vertices.size()) {
+                        auto sd = std::make_shared<RenderableMesh::MeshSkinData>();
+                        sd->skeletonRootBlockIndex = skinMod->skeletonRoot;
+                        sd->rootToSkin = niXformToMat4(skinMod->skeletonTransform);
+                        sd->boneBlockIndices.assign(skinMod->bones.begin(), skinMod->bones.end());
+                        sd->boneNodeIndices.assign(skinMod->numBones, -1);
+                        sd->invBindPoses.reserve(skinMod->numBones);
+                        for (uint32_t b = 0; b < skinMod->numBones; ++b) {
+                            sd->invBindPoses.push_back(niXformToMat4(skinMod->boneTransforms[b]));
+                        }
+                        sd->vertexBoneIndices.resize(vertices.size(), glm::uvec4(0));
+                        sd->vertexBoneWeights.resize(vertices.size(), glm::vec4(0.0f));
+
+                        // Helper to map a vertex's 4 palette indices using a submesh palette slice [palStart, palStart + palCount)
+                        auto mapVertex = [&](size_t v, size_t palStart, size_t palCount) {
+                            glm::uvec4 idx4(0);
+                            glm::vec4 w4(rawWeights[v][0], rawWeights[v][1], rawWeights[v][2], rawWeights[v][3]);
+                            float wSum = w4.x + w4.y + w4.z + w4.w;
+                            if (wSum > 1e-6f) {
+                                w4 /= wSum;
+                            }
+                            else {
+                                w4 = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+                            }
+                            for (int k = 0; k < 4; ++k) {
+                                uint32_t pi = rawIndices[v][k];
+                                uint32_t mapped = pi;
+                                if (!bonePalette.empty()) {
+                                    size_t pIdx = palStart + pi;
+                                    if (palCount > 0 && pi >= palCount) pIdx = palStart;
+                                    mapped = (pIdx < bonePalette.size()) ? bonePalette[pIdx] : 0u;
+                                }
+                                if (mapped >= skinMod->numBones) mapped = 0u;
+                                idx4[k] = mapped;
+                            }
+                            sd->vertexBoneIndices[v] = idx4;
+                            sd->vertexBoneWeights[v] = w4;
+                        };
+
+                        if (meshObj->numSubmeshes > 1 && bpRef && bpStream && !bpStream->regions.empty() &&
+                            biRef && biStream && !biStream->regions.empty()) {
+                            // Map each submesh's vertices through its own BONE_PALETTE region
+                            for (size_t v = 0; v < vertices.size(); ++v) {
+                                mapVertex(v, 0, bonePalette.size());
+                            }
+                            for (size_t sub = 0; sub < meshObj->numSubmeshes; ++sub) {
+                                uint16_t rBi = (sub < biRef->submeshToRegionMap.size()) ? biRef->submeshToRegionMap[sub] : 0;
+                                uint16_t rBp = (sub < bpRef->submeshToRegionMap.size()) ? bpRef->submeshToRegionMap[sub] : 0;
+                                if (rBi >= biStream->regions.size() || rBp >= bpStream->regions.size()) continue;
+                                const uint32_t vStart = biStream->regions[rBi].startIndex;
+                                const uint32_t vCount = biStream->regions[rBi].numIndices;
+                                const uint32_t pStart = bpStream->regions[rBp].startIndex;
+                                const uint32_t pCount = bpStream->regions[rBp].numIndices;
+                                for (uint32_t k = 0; k < vCount && (vStart + k) < vertices.size(); ++k) {
+                                    mapVertex(vStart + k, pStart, pCount);
+                                }
+                            }
+                        }
+                        else {
+                            for (size_t v = 0; v < vertices.size(); ++v) {
+                                mapVertex(v, 0, bonePalette.size());
+                            }
+                        }
+                        outScene.meshes.back().skin = std::move(sd);
+                    }
+                }
+            }
+            if (!outScene.meshes.empty() && texturingPropBlockIndex >= 0 && texturingPropBlockIndex < static_cast<int>(file.blocks.size())) {
+                if (auto tp = dynamic_pointer_cast<NiTexturingProperty>(file.blocks[texturingPropBlockIndex])) {
+                    if (tp->hasDetailTexture && tp->detailTexture) {
+                        int dSrcIdx = tp->detailTexture->source.value;
+                        if (dSrcIdx >= 0 && dSrcIdx < static_cast<int>(file.blocks.size()) && file.blocks[dSrcIdx]) {
+                            if (auto srcTex = dynamic_pointer_cast<NiSourceTexture>(file.blocks[dSrcIdx])) {
+                                auto& m = outScene.meshes.back();
+                                m.detailTexturePath = srcTex->filePath;
+                                if (srcTex->unknownLink >= 0 && srcTex->unknownLink < static_cast<int>(file.blocks.size())) {
+                                    if (dynamic_pointer_cast<NiPixelData>(file.blocks[srcTex->unknownLink]) ||
+                                        dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(file.blocks[srcTex->unknownLink])) {
+                                        m.detailEmbeddedPixelDataIndex = srcTex->unknownLink;
+                                    }
+                                }
+                                m.hasDetailTexture = (!m.detailTexturePath.empty() || m.detailEmbeddedPixelDataIndex >= 0);
+                                if (tp->detailTexture->hasTextureTransform && tp->detailTexture->textureTransform) {
+                                    m.detailUvTranslate = glm::vec2(tp->detailTexture->textureTransform->translation.u,
+                                                                    tp->detailTexture->textureTransform->translation.v);
+                                    m.detailUvScale = glm::vec2(tp->detailTexture->textureTransform->scale.u,
+                                                                tp->detailTexture->textureTransform->scale.v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     else if (auto dirLight = dynamic_cast<NiDirectionalLight*>(obj)) {
@@ -798,8 +1142,30 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
         light.affectedNodes = ambLight->affectedNodes;
         outScene.lights.push_back(std::move(light));
     }
-    else if (dynamic_cast<NiTextureEffect*>(obj)) {
+    else if (auto texEff = dynamic_cast<NiTextureEffect*>(obj)) {
         if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiTextureEffect";
+        SceneTextureEffect eff;
+        eff.blockIndex = blockIndex;
+        eff.switchState = (texEff->switchState != 0) && !isHiddenByFlag;
+        eff.textureType = static_cast<uint32_t>(texEff->textureType);
+        eff.coordGenType = static_cast<uint32_t>(texEff->coordGenType);
+        eff.affectedNodes = texEff->affectedNodes;
+        int srcIdx = texEff->sourceTexture.value;
+        if (srcIdx >= 0 && srcIdx < static_cast<int>(file.blocks.size()) && file.blocks[srcIdx]) {
+            if (auto srcTex = dynamic_pointer_cast<NiSourceTexture>(file.blocks[srcIdx])) {
+                eff.sourcePath = srcTex->filePath;
+                if (dynamic_pointer_cast<NiSourceCubeMap>(file.blocks[srcIdx])) {
+                    eff.isCubeMap = true;
+                }
+                if (srcTex->unknownLink >= 0 && srcTex->unknownLink < static_cast<int>(file.blocks.size())) {
+                    if (dynamic_pointer_cast<NiPixelData>(file.blocks[srcTex->unknownLink]) ||
+                        dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(file.blocks[srcTex->unknownLink])) {
+                        eff.embeddedPixelDataIndex = srcTex->unknownLink;
+                    }
+                }
+            }
+        }
+        outScene.textureEffects.push_back(std::move(eff));
     }
     else {
         if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiAvObject";
@@ -815,6 +1181,7 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
 
 SceneData MeshExtractor::extractScene(NiFile& file) {
     SceneData scene;
+    scene.blockToTransformNode.assign(file.blocks.size(), -1);
 
     // 1. Populate allBlocks list for UI inspection
     scene.allBlocks.reserve(file.header.numBlocks);
@@ -868,6 +1235,20 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
             else if (auto triData = dynamic_pointer_cast<NiTriShapeData>(block)) {
                 entry.details = std::to_string(triData->numVertices) + " verts, " + std::to_string(triData->numTriangles) + " tris";
             }
+            else if (auto strips = dynamic_pointer_cast<NiTriStrips>(block)) {
+                entry.details = "stripsData -> Block " + std::to_string(strips->data.value);
+            }
+            else if (auto stripsData = dynamic_pointer_cast<NiTriStripsData>(block)) {
+                entry.details = std::to_string(stripsData->numVertices) + " verts, " +
+                                std::to_string(stripsData->numTriangles) + " tris, " +
+                                std::to_string(stripsData->numStrips) + (stripsData->numStrips == 1 ? " strip" : " strips");
+            }
+            else if (auto ps = dynamic_pointer_cast<NiPSParticleSystem>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "max particles: %u, emitters: %u, sim -> Block %d",
+                         ps->maxNumParticles, ps->numEmitters, ps->simulator);
+                entry.details = buf;
+            }
             else if (auto mesh = dynamic_pointer_cast<NiMesh>(block)) {
                 entry.details = std::to_string(mesh->numSubmeshes) + " submeshes, " + std::to_string(mesh->dataStreams.size()) + " streams";
             }
@@ -888,6 +1269,68 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
                 uint16_t zf = static_cast<uint16_t>(zb->GetFlags());
                 entry.details = "test: " + std::string((zf & 1) ? "yes" : "no") +
                     ", write: " + std::string((zf & 2) ? "yes" : "no");
+            }
+            else if (auto skinMod = dynamic_pointer_cast<NiSkinningMeshModifier>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%u bone%s, root -> Block %d, flags: 0x%04X%s",
+                         skinMod->numBones, skinMod->numBones == 1 ? "" : "s",
+                         skinMod->skeletonRoot, skinMod->flags,
+                         (skinMod->flags & NiSkinningMeshModifier::RECOMPUTE_BOUNDS) ? " (bounds)" : "");
+                entry.details = buf;
+            }
+            else if (auto visCtrl = dynamic_pointer_cast<NiVisController>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "target -> Block %d, interp -> Block %d, [%.2f..%.2f]",
+                         visCtrl->target, visCtrl->interpolator.value, visCtrl->startTime, visCtrl->stopTime);
+                entry.details = buf;
+            }
+            else if (auto aCtrl = dynamic_pointer_cast<NiAlphaController>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "target -> Block %d, interp -> Block %d, [%.2f..%.2f]",
+                         aCtrl->target, aCtrl->interpolator.value, aCtrl->startTime, aCtrl->stopTime);
+                entry.details = buf;
+            }
+            else if (auto ldCtrl = dynamic_pointer_cast<NiLightDimmerController>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "target -> Block %d, interp -> Block %d, [%.2f..%.2f]",
+                         ldCtrl->target, ldCtrl->interpolator.value, ldCtrl->startTime, ldCtrl->stopTime);
+                entry.details = buf;
+            }
+            else if (auto rCtrl = dynamic_pointer_cast<NiPSEmitterRadiusCtlr>(block)) {
+                char buf[160];
+                snprintf(buf, sizeof(buf), "emitter: \"%s\", target -> Block %d, interp -> Block %d",
+                         rCtrl->emitterName.c_str(), rCtrl->target, rCtrl->interpolator.value);
+                entry.details = buf;
+            }
+            else if (auto sCtrl = dynamic_pointer_cast<NiPSEmitterSpeedCtlr>(block)) {
+                char buf[160];
+                snprintf(buf, sizeof(buf), "emitter: \"%s\", target -> Block %d, interp -> Block %d",
+                         sCtrl->emitterName.c_str(), sCtrl->target, sCtrl->interpolator.value);
+                entry.details = buf;
+            }
+            else if (auto fCtrl = dynamic_pointer_cast<NiFloatExtraDataController>(block)) {
+                char buf[160];
+                snprintf(buf, sizeof(buf), "extra: \"%s\", target -> Block %d, interp -> Block %d",
+                         fCtrl->extraDataName.c_str(), fCtrl->target, fCtrl->interpolator.value);
+                entry.details = buf;
+            }
+            else if (auto textKeys = dynamic_pointer_cast<NiTextKeyExtraData>(block)) {
+                std::string summary = std::to_string(textKeys->numTextKeys) + " key";
+                if (textKeys->numTextKeys != 1) summary += "s";
+                if (!textKeys->textKeys.empty()) {
+                    summary += ": ";
+                    size_t shown = std::min<size_t>(textKeys->textKeys.size(), 4);
+                    char buf[64];
+                    for (size_t k = 0; k < shown; ++k) {
+                        if (k > 0) summary += ", ";
+                        snprintf(buf, sizeof(buf), "%.2f=\"", textKeys->textKeys[k].time);
+                        summary += buf;
+                        summary += textKeys->textKeys[k].value;
+                        summary += "\"";
+                    }
+                    if (textKeys->textKeys.size() > shown) summary += ", ...";
+                }
+                entry.details = std::move(summary);
             }
             else if (auto strExtra = dynamic_pointer_cast<NiStringExtraData>(block)) {
                 entry.details = "str: \"" + strExtra->stringData + "\"";
@@ -1005,6 +1448,63 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
     // create a preview quad so the texture can be viewed directly.
     if (scene.meshes.empty()) {
         int embeddedPixelDataIndex = -1;
+        auto convertFloatKeys = [&](const KeyGroup<float>& kg, std::vector<FloatKeySample>& outKeys) {
+            const size_t n = kg.keys.size();
+            const uint32_t interp = static_cast<uint32_t>(kg.interpolation);
+            outKeys.clear();
+            outKeys.reserve(n);
+            for (size_t k = 0; k < n; ++k) {
+                const auto& src = kg.keys[k];
+                FloatKeySample s;
+                s.time = src.time;
+                s.value = src.value;
+                if (interp == 2u) {
+                    s.forward = src.forward;
+                    s.backward = src.backward;
+                }
+                else if (interp == 3u && n >= 2) {
+                    const float t = src.tbc.t;
+                    const float b = src.tbc.b;
+                    const float c = src.tbc.c;
+                    const float dPrev = (k > 0) ? (src.value - kg.keys[k - 1].value) : (kg.keys[k + 1].value - src.value);
+                    const float dNext = (k + 1 < n) ? (kg.keys[k + 1].value - src.value) : (src.value - kg.keys[k - 1].value);
+                    // outgoing (in-interval start) stored in backward, incoming (end) stored in forward to match float evaluator
+                    s.backward = 0.5f * (1.0f - t) * ((1.0f + b) * (1.0f - c) * dPrev + (1.0f - b) * (1.0f + c) * dNext);
+                    s.forward  = 0.5f * (1.0f - t) * ((1.0f + b) * (1.0f + c) * dPrev + (1.0f - b) * (1.0f - c) * dNext);
+                }
+                outKeys.push_back(s);
+            }
+        };
+
+        auto convertVec3Keys = [&](const KeyGroup<Vector3>& kg, std::vector<Vec3KeySample>& outKeys) {
+            const size_t n = kg.keys.size();
+            const uint32_t interp = static_cast<uint32_t>(kg.interpolation);
+            outKeys.clear();
+            outKeys.reserve(n);
+            for (size_t k = 0; k < n; ++k) {
+                const auto& src = kg.keys[k];
+                Vec3KeySample s;
+                s.time = src.time;
+                s.value = glm::vec3(src.value.x, src.value.y, src.value.z);
+                if (interp == 2u) {
+                    s.forward = glm::vec3(src.forward.x, src.forward.y, src.forward.z);
+                    s.backward = glm::vec3(src.backward.x, src.backward.y, src.backward.z);
+                }
+                else if (interp == 3u && n >= 2) {
+                    const float t = src.tbc.t;
+                    const float b = src.tbc.b;
+                    const float c = src.tbc.c;
+                    const glm::vec3 vPrev = (k > 0) ? glm::vec3(kg.keys[k - 1].value.x, kg.keys[k - 1].value.y, kg.keys[k - 1].value.z) : s.value;
+                    const glm::vec3 vNext = (k + 1 < n) ? glm::vec3(kg.keys[k + 1].value.x, kg.keys[k + 1].value.y, kg.keys[k + 1].value.z) : s.value;
+                    const glm::vec3 dPrev = (k > 0) ? (s.value - vPrev) : (vNext - s.value);
+                    const glm::vec3 dNext = (k + 1 < n) ? (vNext - s.value) : (s.value - vPrev);
+                    s.backward = 0.5f * (1.0f - t) * ((1.0f + b) * (1.0f - c) * dPrev + (1.0f - b) * (1.0f + c) * dNext);
+                    s.forward  = 0.5f * (1.0f - t) * ((1.0f + b) * (1.0f + c) * dPrev + (1.0f - b) * (1.0f - c) * dNext);
+                }
+                outKeys.push_back(s);
+            }
+        };
+
         for (size_t i = 0; i < file.blocks.size(); ++i) {
             if (dynamic_cast<NiPixelData*>(file.blocks[i].get()) ||
                 dynamic_cast<NiPersistentSrcTextureRendererData*>(file.blocks[i].get())) {
@@ -1046,6 +1546,666 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
         scene.maxBound = glm::vec3(10.0f);
         scene.visibleMinBound = scene.minBound;
         scene.visibleMaxBound = scene.maxBound;
+    }
+
+    // Build ONE shared scene VAO/VBO/EBO + deduplicate identical static world transforms across meshes
+    if (!scene.meshes.empty()) {
+        size_t totalVerts = 0;
+        size_t totalIndices = 0;
+        std::unordered_map<std::string, int> uniqueTransforms;
+        uniqueTransforms.reserve(scene.meshes.size());
+
+        for (auto& m : scene.meshes) {
+            totalVerts += m.vertices.size();
+            totalIndices += m.indices.size();
+
+            std::string matKey(reinterpret_cast<const char*>(m.modelMatCols), sizeof(float) * 16);
+            auto [it, inserted] = uniqueTransforms.emplace(std::move(matKey), static_cast<int>(uniqueTransforms.size()));
+            m.staticTransformId = it->second;
+        }
+
+        if (totalVerts > 0 && totalIndices > 0) {
+            std::vector<Vertex> mergedVerts;
+            std::vector<uint32_t> mergedIndices;
+            mergedVerts.reserve(totalVerts);
+            mergedIndices.reserve(totalIndices);
+
+            for (auto& m : scene.meshes) {
+                uint32_t baseVertex = static_cast<uint32_t>(mergedVerts.size());
+                m.sharedIndexByteOffset = mergedIndices.size() * sizeof(uint32_t);
+
+                mergedVerts.insert(mergedVerts.end(), m.vertices.begin(), m.vertices.end());
+                for (uint32_t idx : m.indices) {
+                    mergedIndices.push_back(baseVertex + idx);
+                }
+            }
+
+            glGenVertexArrays(1, &scene.sharedVao);
+            glGenBuffers(1, &scene.sharedVbo);
+            glGenBuffers(1, &scene.sharedEbo);
+
+            glBindVertexArray(scene.sharedVao);
+
+            glBindBuffer(GL_ARRAY_BUFFER, scene.sharedVbo);
+            glBufferData(GL_ARRAY_BUFFER, mergedVerts.size() * sizeof(Vertex), mergedVerts.data(), GL_STATIC_DRAW);
+
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, scene.sharedEbo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, mergedIndices.size() * sizeof(uint32_t), mergedIndices.data(), GL_STATIC_DRAW);
+
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, position));
+
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, normal));
+
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, texCoords));
+
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, color));
+
+            glBindVertexArray(0);
+        }
+    }
+
+    // 6. Extract animation tracks (Text Keys, Controllers, Interpolators, Keyframes)
+    {
+        float minStart = 1e9f;
+        float maxStop = -1e9f;
+        auto updateTimeRange = [&](float s, float e) {
+            if (std::isfinite(s) && s >= 0.0f && s < 1e6f) minStart = std::min(minStart, s);
+            if (std::isfinite(e) && e >= 0.0f && e < 1e6f) maxStop = std::max(maxStop, e);
+        };
+
+        auto resolveTargetName = [&](int targetIdx) -> std::string {
+            if (targetIdx >= 0 && targetIdx < static_cast<int>(file.blocks.size()) && file.blocks[targetIdx]) {
+                if (auto objNet = dynamic_pointer_cast<NiObjectNet>(file.blocks[targetIdx])) {
+                    if (!objNet->name.empty()) return objNet->name;
+                }
+            }
+            return (targetIdx >= 0) ? ("Block #" + std::to_string(targetIdx)) : "";
+        };
+
+        SceneAnimationTrack groupedFloatExtra;
+        groupedFloatExtra.kind = AnimTrackKind::FloatExtraData;
+        groupedFloatExtra.blockIndex = -1;
+        float floatMinS = 1e9f;
+        float floatMaxE = -1e9f;
+        size_t floatCtrlCount = 0;
+
+        auto convertFloatKeys = [&](const KeyGroup<float>& kg, std::vector<FloatKeySample>& outKeys) {
+            const size_t n = kg.keys.size();
+            const uint32_t interp = static_cast<uint32_t>(kg.interpolation);
+            outKeys.clear();
+            outKeys.reserve(n);
+            for (size_t k = 0; k < n; ++k) {
+                const auto& src = kg.keys[k];
+                FloatKeySample s;
+                s.time = src.time;
+                s.value = src.value;
+                if (interp == 2u) {
+                    s.forward = src.forward;
+                    s.backward = src.backward;
+                }
+                else if (interp == 3u && n >= 2) {
+                    const float t = src.tbc.t;
+                    const float b = src.tbc.b;
+                    const float c = src.tbc.c;
+                    const float dPrev = (k > 0) ? (src.value - kg.keys[k - 1].value) : (kg.keys[k + 1].value - src.value);
+                    const float dNext = (k + 1 < n) ? (kg.keys[k + 1].value - src.value) : (src.value - kg.keys[k - 1].value);
+                    // outgoing (in-interval start) stored in backward, incoming (end) stored in forward to match float evaluator
+                    s.backward = 0.5f * (1.0f - t) * ((1.0f + b) * (1.0f - c) * dPrev + (1.0f - b) * (1.0f + c) * dNext);
+                    s.forward  = 0.5f * (1.0f - t) * ((1.0f + b) * (1.0f + c) * dPrev + (1.0f - b) * (1.0f - c) * dNext);
+                }
+                outKeys.push_back(s);
+            }
+        };
+
+        auto convertVec3Keys = [&](const KeyGroup<Vector3>& kg, std::vector<Vec3KeySample>& outKeys) {
+            const size_t n = kg.keys.size();
+            const uint32_t interp = static_cast<uint32_t>(kg.interpolation);
+            outKeys.clear();
+            outKeys.reserve(n);
+            for (size_t k = 0; k < n; ++k) {
+                const auto& src = kg.keys[k];
+                Vec3KeySample s;
+                s.time = src.time;
+                s.value = glm::vec3(src.value.x, src.value.y, src.value.z);
+                if (interp == 2u) {
+                    s.forward = glm::vec3(src.forward.x, src.forward.y, src.forward.z);
+                    s.backward = glm::vec3(src.backward.x, src.backward.y, src.backward.z);
+                }
+                else if (interp == 3u && n >= 2) {
+                    const float t = src.tbc.t;
+                    const float b = src.tbc.b;
+                    const float c = src.tbc.c;
+                    const glm::vec3 vPrev = (k > 0) ? glm::vec3(kg.keys[k - 1].value.x, kg.keys[k - 1].value.y, kg.keys[k - 1].value.z) : s.value;
+                    const glm::vec3 vNext = (k + 1 < n) ? glm::vec3(kg.keys[k + 1].value.x, kg.keys[k + 1].value.y, kg.keys[k + 1].value.z) : s.value;
+                    const glm::vec3 dPrev = (k > 0) ? (s.value - vPrev) : (vNext - s.value);
+                    const glm::vec3 dNext = (k + 1 < n) ? (vNext - s.value) : (s.value - vPrev);
+                    s.backward = 0.5f * (1.0f - t) * ((1.0f + b) * (1.0f - c) * dPrev + (1.0f - b) * (1.0f + c) * dNext);
+                    s.forward  = 0.5f * (1.0f - t) * ((1.0f + b) * (1.0f + c) * dPrev + (1.0f - b) * (1.0f - c) * dNext);
+                }
+                outKeys.push_back(s);
+            }
+        };
+
+        for (size_t i = 0; i < file.blocks.size(); ++i) {
+            const auto& blk = file.blocks[i];
+            if (!blk) continue;
+
+            if (auto tk = dynamic_pointer_cast<NiTextKeyExtraData>(blk)) {
+                if (tk->textKeys.empty()) continue;
+                SceneAnimationTrack track;
+                track.kind = AnimTrackKind::TextKeys;
+                track.name = tk->name.empty() ? ("Text Keys #" + std::to_string(i)) : tk->name;
+                track.blockIndex = static_cast<int>(i);
+                track.startTime = 1e9f;
+                track.stopTime = -1e9f;
+                for (const auto& k : tk->textKeys) {
+                    AnimKeyPoint kp;
+                    kp.time = k.time;
+                    kp.label = k.value;
+                    track.keys.push_back(std::move(kp));
+                    track.startTime = std::min(track.startTime, k.time);
+                    track.stopTime = std::max(track.stopTime, k.time);
+                    updateTimeRange(k.time, k.time);
+                }
+                if (track.startTime > track.stopTime) track.startTime = track.stopTime = 0.0f;
+                scene.animations.tracks.push_back(std::move(track));
+            }
+            else if (auto tc = dynamic_pointer_cast<NiTransformController>(blk)) {
+                SceneAnimationTrack track;
+                track.kind = AnimTrackKind::Transform;
+                track.targetName = resolveTargetName(tc->target);
+                track.name = track.targetName.empty() ? ("Transform #" + std::to_string(i)) : track.targetName;
+                track.blockIndex = static_cast<int>(i);
+                track.targetBlockIndex = tc->target;
+                track.flags = tc->flags;
+                track.frequency = tc->frequency;
+                track.phase = tc->phase;
+                track.startTime = tc->startTime;
+                track.stopTime = tc->stopTime;
+                updateTimeRange(tc->startTime, tc->stopTime);
+
+                if (tc->interpolator.value >= 0 && tc->interpolator.value < static_cast<int>(file.blocks.size())) {
+                    if (auto tInterp = dynamic_pointer_cast<NiTransformInterpolator>(file.blocks[tc->interpolator.value])) {
+                        // Gamebryo uses -FLT_MAX (0xFF7FFFFF) as a per-channel sentinel for "unset / keep bind transform".
+                        auto isValidPoseFloat = [](float v) {
+                            return std::isfinite(v) && std::abs(v) < 1e30f;
+                        };
+                        const auto& pt = tInterp->transform.translation;
+                        if (isValidPoseFloat(pt.x) && isValidPoseFloat(pt.y) && isValidPoseFloat(pt.z)) {
+                            track.transformKeys.hasPosePos = true;
+                            track.transformKeys.posePos = glm::vec3(pt.x, pt.y, pt.z);
+                        }
+                        const auto& pr = tInterp->transform.rotation;
+                        if (isValidPoseFloat(pr.w) && isValidPoseFloat(pr.x) && isValidPoseFloat(pr.y) && isValidPoseFloat(pr.z)) {
+                            glm::quat pq(pr.w, pr.x, pr.y, pr.z);
+                            float len2 = glm::dot(pq, pq);
+                            if (len2 > 1e-8f && std::isfinite(len2)) {
+                                track.transformKeys.hasPoseRot = true;
+                                track.transformKeys.poseRot = glm::normalize(pq);
+                            }
+                        }
+                        const float ps = tInterp->transform.scale;
+                        if (isValidPoseFloat(ps) && ps != 0.0f) {
+                            track.transformKeys.hasPoseScale = true;
+                            track.transformKeys.poseScale = ps;
+                        }
+
+                        if (tInterp->data.value >= 0 && tInterp->data.value < static_cast<int>(file.blocks.size())) {
+                            if (auto tData = dynamic_pointer_cast<NiTransformData>(file.blocks[tInterp->data.value])) {
+                                std::vector<float> keyTimes;
+                                size_t approxKeys = (tData->quaternionKeys ? tData->quaternionKeys->size() : 0) +
+                                                    tData->translations.keys.size() +
+                                                    tData->scales.keys.size();
+                                keyTimes.reserve(approxKeys);
+
+                                if (tData->quaternionKeys && tData->rotationType) {
+                                    track.transformKeys.rotInterp = static_cast<uint32_t>(*tData->rotationType);
+                                    track.transformKeys.rotKeys.reserve(tData->quaternionKeys->size());
+                                    for (const auto& rk : *tData->quaternionKeys) {
+                                        glm::quat q(rk.value.w, rk.value.x, rk.value.y, rk.value.z);
+                                        if (glm::dot(q, q) > 1e-8f) q = glm::normalize(q);
+                                        else q = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                                        track.transformKeys.rotKeys.emplace_back(rk.time, q);
+                                        keyTimes.push_back(rk.time);
+                                        updateTimeRange(rk.time, rk.time);
+                                    }
+                                }
+                                else if (tData->rotationType && static_cast<uint32_t>(*tData->rotationType) == 4u) {
+                                    track.transformKeys.hasXyzRot = true;
+                                    auto copyAxis = [&](const KeyGroup<float>& kg, uint32_t& outInterp, std::vector<FloatKeySample>& outKeys) {
+                                        outInterp = static_cast<uint32_t>(kg.interpolation);
+                                        convertFloatKeys(kg, outKeys);
+                                        for (const auto& ak : outKeys) {
+                                            keyTimes.push_back(ak.time);
+                                            updateTimeRange(ak.time, ak.time);
+                                        }
+                                    };
+                                    copyAxis(tData->xyzRotations[0], track.transformKeys.rotXInterp, track.transformKeys.rotXKeys);
+                                    copyAxis(tData->xyzRotations[1], track.transformKeys.rotYInterp, track.transformKeys.rotYKeys);
+                                    copyAxis(tData->xyzRotations[2], track.transformKeys.rotZInterp, track.transformKeys.rotZKeys);
+                                }
+                                track.transformKeys.posInterp = static_cast<uint32_t>(tData->translations.interpolation);
+                                convertVec3Keys(tData->translations, track.transformKeys.posKeys);
+                                for (const auto& pk : track.transformKeys.posKeys) {
+                                    keyTimes.push_back(pk.time);
+                                    updateTimeRange(pk.time, pk.time);
+                                }
+                                track.transformKeys.scaleInterp = static_cast<uint32_t>(tData->scales.interpolation);
+                                convertFloatKeys(tData->scales, track.transformKeys.scaleKeys);
+                                for (const auto& sk : track.transformKeys.scaleKeys) {
+                                    keyTimes.push_back(sk.time);
+                                    updateTimeRange(sk.time, sk.time);
+                                }
+
+                                if (!keyTimes.empty()) {
+                                    std::sort(keyTimes.begin(), keyTimes.end());
+                                    track.keys.reserve(keyTimes.size());
+                                    float lastT = -1e30f;
+                                    for (float kt : keyTimes) {
+                                        if (kt - lastT > 1e-4f) {
+                                            track.keys.push_back({ kt, 0.0f, 0.0f, 0.0f, false, {} });
+                                            lastT = kt;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else if (auto pInterp = dynamic_pointer_cast<NiPathInterpolator>(file.blocks[tc->interpolator.value])) {
+                        track.kind = AnimTrackKind::Path;
+                        track.pathFlags = static_cast<uint16_t>(pInterp->flags);
+                        track.pathFollowAxis = pInterp->followAxis;
+                        track.name = (track.targetName.empty() ? ("Path #" + std::to_string(i)) : track.targetName) + " (Path)";
+                        if (pInterp->pathData.value >= 0 && pInterp->pathData.value < static_cast<int>(file.blocks.size())) {
+                            if (auto pData = dynamic_pointer_cast<NiPosData>(file.blocks[pInterp->pathData.value])) {
+                                track.pathInterp = static_cast<uint32_t>(pData->data.interpolation);
+                                convertVec3Keys(pData->data, track.pathPosKeys);
+                                for (const auto& pk : track.pathPosKeys) {
+                                    updateTimeRange(pk.time, pk.time);
+                                }
+                            }
+                        }
+                        if (pInterp->percentData.value >= 0 && pInterp->percentData.value < static_cast<int>(file.blocks.size())) {
+                            if (auto fData = dynamic_pointer_cast<NiFloatData>(file.blocks[pInterp->percentData.value])) {
+                                track.percentInterp = static_cast<uint32_t>(fData->data.interpolation);
+                                convertFloatKeys(fData->data, track.pathPercentKeys);
+                                for (const auto& fk : track.pathPercentKeys) {
+                                    track.keys.push_back({ fk.time, fk.value, fk.forward, fk.backward, true, "Path %" });
+                                    updateTimeRange(fk.time, fk.time);
+                                }
+                            }
+                        }
+                    }
+                }
+                scene.animations.tracks.push_back(std::move(track));
+            }
+            else if (auto ttc = dynamic_pointer_cast<NiTextureTransformController>(blk)) {
+                SceneAnimationTrack track;
+                track.kind = AnimTrackKind::TextureTransform;
+                track.targetName = resolveTargetName(ttc->target);
+                const char* opName = "UV";
+                switch (ttc->operation) {
+                    case TransformMember::TT_TRANSLATE_U: opName = "UV Trans U"; break;
+                    case TransformMember::TT_TRANSLATE_V: opName = "UV Trans V"; break;
+                    case TransformMember::TT_ROTATE:      opName = "UV Rotate"; break;
+                    case TransformMember::TT_SCALE_U:     opName = "UV Scale U"; break;
+                    case TransformMember::TT_SCALE_V:     opName = "UV Scale V"; break;
+                }
+                track.name = track.targetName.empty() ? opName : (track.targetName + " (" + opName + ")");
+                track.blockIndex = static_cast<int>(i);
+                track.targetBlockIndex = ttc->target;
+                track.textureSlot = static_cast<int>(ttc->textureSlot);
+                track.transformOp = static_cast<int>(ttc->operation);
+                track.flags = ttc->flags;
+                track.frequency = ttc->frequency;
+                track.phase = ttc->phase;
+                track.startTime = ttc->startTime;
+                track.stopTime = ttc->stopTime;
+                updateTimeRange(ttc->startTime, ttc->stopTime);
+
+                if (ttc->interpolator.value >= 0 && ttc->interpolator.value < static_cast<int>(file.blocks.size())) {
+                    if (auto fInterp = dynamic_pointer_cast<NiFloatInterpolator>(file.blocks[ttc->interpolator.value])) {
+                        if (fInterp->data.value >= 0 && fInterp->data.value < static_cast<int>(file.blocks.size())) {
+                            if (auto fData = dynamic_pointer_cast<NiFloatData>(file.blocks[fInterp->data.value])) {
+                                track.interpolation = static_cast<uint32_t>(fData->data.interpolation);
+                                for (const auto& fk : fData->data.keys) {
+                                    track.keys.push_back({ fk.time, fk.value, fk.forward, fk.backward, true, opName });
+                                    updateTimeRange(fk.time, fk.time);
+                                }
+                            }
+                        }
+                    }
+                }
+                scene.animations.tracks.push_back(std::move(track));
+            }
+            else if (auto mc = dynamic_pointer_cast<NiMaterialColorController>(blk)) {
+                SceneAnimationTrack track;
+                track.kind = AnimTrackKind::MaterialColor;
+                track.targetName = resolveTargetName(mc->target);
+                track.targetBlockIndex = mc->target;
+                track.materialColorTarget = mc->targetColor;
+                const char* cName = (mc->targetColor == 3) ? "Emissive"
+                    : (mc->targetColor == 2 ? "Specular" : (mc->targetColor == 1 ? "Diffuse" : "Ambient"));
+                track.name = (track.targetName.empty() ? ("Mat #" + std::to_string(mc->target)) : track.targetName) +
+                    " (" + cName + ")";
+                track.blockIndex = static_cast<int>(i);
+                track.flags = mc->flags;
+                track.frequency = mc->frequency;
+                track.phase = mc->phase;
+                track.startTime = mc->startTime;
+                track.stopTime = mc->stopTime;
+                updateTimeRange(mc->startTime, mc->stopTime);
+
+                if (mc->interpolator.value >= 0 && mc->interpolator.value < static_cast<int>(file.blocks.size())) {
+                    if (auto p3i = dynamic_pointer_cast<NiPoint3Interpolator>(file.blocks[mc->interpolator.value])) {
+                        track.hasColorPose = true;
+                        track.colorPose = glm::vec3(p3i->value.x, p3i->value.y, p3i->value.z);
+                        if (p3i->data.value >= 0 && p3i->data.value < static_cast<int>(file.blocks.size())) {
+                            if (auto pData = dynamic_pointer_cast<NiPosData>(file.blocks[p3i->data.value])) {
+                                track.colorInterp = static_cast<uint32_t>(pData->data.interpolation);
+                                for (const auto& pk : pData->data.keys) {
+                                    glm::vec3 col(pk.value.x, pk.value.y, pk.value.z);
+                                    track.colorKeys.emplace_back(pk.time, col);
+                                    float lum = col.r * 0.299f + col.g * 0.587f + col.b * 0.114f;
+                                    track.keys.push_back({ pk.time, lum, 0.0f, 0.0f, true, cName });
+                                    updateTimeRange(pk.time, pk.time);
+                                }
+                            }
+                        }
+                    }
+                }
+                scene.animations.tracks.push_back(std::move(track));
+            }
+            else if (auto fcFlip = dynamic_pointer_cast<NiFlipController>(blk)) {
+                SceneAnimationTrack track;
+                track.kind = AnimTrackKind::Flipbook;
+                track.targetName = resolveTargetName(fcFlip->target);
+                track.targetBlockIndex = fcFlip->target;
+                track.textureSlot = static_cast<int>(fcFlip->textureSlot);
+                track.name = (track.targetName.empty() ? ("Tex #" + std::to_string(fcFlip->target)) : track.targetName) +
+                    " (Flipbook " + std::to_string(fcFlip->sources.size()) + "f)";
+                track.blockIndex = static_cast<int>(i);
+                track.flags = fcFlip->flags;
+                track.frequency = fcFlip->frequency;
+                track.phase = fcFlip->phase;
+                track.startTime = fcFlip->startTime;
+                track.stopTime = fcFlip->stopTime;
+                updateTimeRange(fcFlip->startTime, fcFlip->stopTime);
+
+                for (const auto& srcRef : fcFlip->sources) {
+                    std::string sPath;
+                    int embIdx = -1;
+                    if (srcRef.value >= 0 && srcRef.value < static_cast<int>(file.blocks.size())) {
+                        if (auto srcTex = dynamic_pointer_cast<NiSourceTexture>(file.blocks[srcRef.value])) {
+                            sPath = srcTex->filePath;
+                            if (srcTex->unknownLink >= 0 && srcTex->unknownLink < static_cast<int>(file.blocks.size())) {
+                                if (dynamic_pointer_cast<NiPixelData>(file.blocks[srcTex->unknownLink]) ||
+                                    dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(file.blocks[srcTex->unknownLink])) {
+                                    embIdx = srcTex->unknownLink;
+                                }
+                            }
+                        }
+                    }
+                    track.flipSourcePaths.push_back(std::move(sPath));
+                    track.flipEmbeddedIndices.push_back(embIdx);
+                }
+
+                if (fcFlip->interpolator.value >= 0 && fcFlip->interpolator.value < static_cast<int>(file.blocks.size())) {
+                    if (auto fInterp = dynamic_pointer_cast<NiFloatInterpolator>(file.blocks[fcFlip->interpolator.value])) {
+                        if (fInterp->data.value >= 0 && fInterp->data.value < static_cast<int>(file.blocks.size())) {
+                            if (auto fData = dynamic_pointer_cast<NiFloatData>(file.blocks[fInterp->data.value])) {
+                                track.interpolation = static_cast<uint32_t>(fData->data.interpolation);
+                                for (const auto& fk : fData->data.keys) {
+                                    track.keys.push_back({ fk.time, fk.value, fk.forward, fk.backward, true, "Frame" });
+                                    updateTimeRange(fk.time, fk.time);
+                                }
+                            }
+                        }
+                    }
+                }
+                scene.animations.tracks.push_back(std::move(track));
+            }
+            else if (auto visCtrl = dynamic_pointer_cast<NiVisController>(blk)) {
+                SceneAnimationTrack track;
+                track.kind = AnimTrackKind::Visibility;
+                track.targetName = resolveTargetName(visCtrl->target);
+                track.targetBlockIndex = visCtrl->target;
+                track.name = (track.targetName.empty() ? ("Node #" + std::to_string(visCtrl->target)) : track.targetName) + " (Visibility)";
+                track.blockIndex = static_cast<int>(i);
+                track.flags = visCtrl->flags;
+                track.frequency = visCtrl->frequency;
+                track.phase = visCtrl->phase;
+                track.startTime = visCtrl->startTime;
+                track.stopTime = visCtrl->stopTime;
+                track.interpolation = 5u; // CONST_KEY step curve
+                updateTimeRange(visCtrl->startTime, visCtrl->stopTime);
+
+                if (visCtrl->interpolator.value >= 0 && visCtrl->interpolator.value < static_cast<int>(file.blocks.size())) {
+                    if (auto bInterp = dynamic_pointer_cast<NiBoolInterpolator>(file.blocks[visCtrl->interpolator.value])) {
+                        if (bInterp->data.value >= 0 && bInterp->data.value < static_cast<int>(file.blocks.size())) {
+                            if (auto bData = dynamic_pointer_cast<NiBoolData>(file.blocks[bInterp->data.value])) {
+                                track.keys.reserve(bData->data.keys.size());
+                                for (const auto& bk : bData->data.keys) {
+                                    float v = (bk.value != 0) ? 1.0f : 0.0f;
+                                    track.keys.push_back({ bk.time, v, 0.0f, 0.0f, true, bk.value ? "Visible" : "Hidden" });
+                                    updateTimeRange(bk.time, bk.time);
+                                }
+                            }
+                        }
+                        if (track.keys.empty()) {
+                            float v = (bInterp->value != 0) ? 1.0f : 0.0f;
+                            track.keys.push_back({ visCtrl->startTime, v, 0.0f, 0.0f, true, bInterp->value ? "Visible" : "Hidden" });
+                        }
+                    }
+                }
+                scene.animations.tracks.push_back(std::move(track));
+            }
+            else if (auto aCtrl = dynamic_pointer_cast<NiAlphaController>(blk)) {
+                SceneAnimationTrack track;
+                track.kind = AnimTrackKind::MaterialAlpha;
+                track.targetName = resolveTargetName(aCtrl->target);
+                track.targetBlockIndex = aCtrl->target;
+                track.name = (track.targetName.empty() ? ("Material #" + std::to_string(aCtrl->target)) : track.targetName) + " (Alpha)";
+                track.blockIndex = static_cast<int>(i);
+                track.flags = aCtrl->flags;
+                track.frequency = aCtrl->frequency;
+                track.phase = aCtrl->phase;
+                track.startTime = aCtrl->startTime;
+                track.stopTime = aCtrl->stopTime;
+                updateTimeRange(aCtrl->startTime, aCtrl->stopTime);
+
+                if (aCtrl->interpolator.value >= 0 && aCtrl->interpolator.value < static_cast<int>(file.blocks.size())) {
+                    if (auto fInterp = dynamic_pointer_cast<NiFloatInterpolator>(file.blocks[aCtrl->interpolator.value])) {
+                        if (fInterp->data.value >= 0 && fInterp->data.value < static_cast<int>(file.blocks.size())) {
+                            if (auto fData = dynamic_pointer_cast<NiFloatData>(file.blocks[fInterp->data.value])) {
+                                track.interpolation = static_cast<uint32_t>(fData->data.interpolation);
+                                for (const auto& fk : fData->data.keys) {
+                                    track.keys.push_back({ fk.time, fk.value, fk.forward, fk.backward, true, "Alpha" });
+                                    updateTimeRange(fk.time, fk.time);
+                                }
+                            }
+                        }
+                        if (track.keys.empty() && std::isfinite(fInterp->value)) {
+                            track.keys.push_back({ aCtrl->startTime, fInterp->value, 0.0f, 0.0f, true, "Alpha" });
+                        }
+                    }
+                }
+                scene.animations.tracks.push_back(std::move(track));
+            }
+            else if (auto ldCtrl = dynamic_pointer_cast<NiLightDimmerController>(blk)) {
+                SceneAnimationTrack track;
+                track.kind = AnimTrackKind::LightDimmer;
+                track.targetName = resolveTargetName(ldCtrl->target);
+                track.targetBlockIndex = ldCtrl->target;
+                track.name = (track.targetName.empty() ? ("Light #" + std::to_string(ldCtrl->target)) : track.targetName) + " (Dimmer)";
+                track.blockIndex = static_cast<int>(i);
+                track.flags = ldCtrl->flags;
+                track.frequency = ldCtrl->frequency;
+                track.phase = ldCtrl->phase;
+                track.startTime = ldCtrl->startTime;
+                track.stopTime = ldCtrl->stopTime;
+                updateTimeRange(ldCtrl->startTime, ldCtrl->stopTime);
+
+                if (ldCtrl->interpolator.value >= 0 && ldCtrl->interpolator.value < static_cast<int>(file.blocks.size())) {
+                    if (auto fInterp = dynamic_pointer_cast<NiFloatInterpolator>(file.blocks[ldCtrl->interpolator.value])) {
+                        if (fInterp->data.value >= 0 && fInterp->data.value < static_cast<int>(file.blocks.size())) {
+                            if (auto fData = dynamic_pointer_cast<NiFloatData>(file.blocks[fInterp->data.value])) {
+                                track.interpolation = static_cast<uint32_t>(fData->data.interpolation);
+                                for (const auto& fk : fData->data.keys) {
+                                    track.keys.push_back({ fk.time, fk.value, fk.forward, fk.backward, true, "Dimmer" });
+                                    updateTimeRange(fk.time, fk.time);
+                                }
+                            }
+                        }
+                        if (track.keys.empty() && std::isfinite(fInterp->value)) {
+                            track.keys.push_back({ ldCtrl->startTime, fInterp->value, 0.0f, 0.0f, true, "Dimmer" });
+                        }
+                    }
+                }
+                scene.animations.tracks.push_back(std::move(track));
+            }
+            else if (auto mc = dynamic_pointer_cast<NiMorphWeightsController>(blk)) {
+                SceneAnimationTrack track;
+                track.kind = AnimTrackKind::MorphWeights;
+                track.targetName = resolveTargetName(mc->target);
+                track.targetBlockIndex = mc->target;
+                track.name = track.targetName.empty() ? ("Morph #" + std::to_string(i)) : (track.targetName + " (Morph)");
+                track.blockIndex = static_cast<int>(i);
+                track.flags = mc->flags;
+                track.frequency = mc->frequency;
+                track.phase = mc->phase;
+                track.startTime = mc->startTime;
+                track.stopTime = mc->stopTime;
+                updateTimeRange(mc->startTime, mc->stopTime);
+
+                track.morphWeightKeys.resize(mc->interpolators.size());
+                track.morphWeightInterps.resize(mc->interpolators.size(), 1u);
+                track.morphWeightPoses.resize(mc->interpolators.size(), 0.0f);
+                for (size_t mi = 0; mi < mc->interpolators.size(); ++mi) {
+                    int iIdx = mc->interpolators[mi].value;
+                    if (iIdx >= 0 && iIdx < static_cast<int>(file.blocks.size())) {
+                        if (auto fInterp = dynamic_pointer_cast<NiFloatInterpolator>(file.blocks[iIdx])) {
+                            track.morphWeightPoses[mi] = std::isfinite(fInterp->value) ? fInterp->value : 0.0f;
+                            if (fInterp->data.value >= 0 && fInterp->data.value < static_cast<int>(file.blocks.size())) {
+                                if (auto fData = dynamic_pointer_cast<NiFloatData>(file.blocks[fInterp->data.value])) {
+                                    track.morphWeightInterps[mi] = static_cast<uint32_t>(fData->data.interpolation);
+                                    convertFloatKeys(fData->data, track.morphWeightKeys[mi]);
+                                    if (track.keys.empty() && !track.morphWeightKeys[mi].empty()) {
+                                        for (const auto& fk : track.morphWeightKeys[mi]) {
+                                            track.keys.push_back({ fk.time, fk.value, fk.forward, fk.backward, true, "Weight" });
+                                            updateTimeRange(fk.time, fk.time);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                scene.animations.tracks.push_back(std::move(track));
+            }
+            else if (auto fc = dynamic_pointer_cast<NiFloatExtraDataController>(blk)) {
+                ++floatCtrlCount;
+                if (std::isfinite(fc->startTime) && fc->startTime >= 0.0f && fc->startTime < 1e6f) {
+                    floatMinS = std::min(floatMinS, fc->startTime);
+                }
+                if (std::isfinite(fc->stopTime) && fc->stopTime >= 0.0f && fc->stopTime < 1e6f) {
+                    floatMaxE = std::max(floatMaxE, fc->stopTime);
+                }
+                updateTimeRange(fc->startTime, fc->stopTime);
+
+                if (fc->interpolator.value >= 0 && fc->interpolator.value < static_cast<int>(file.blocks.size())) {
+                    if (auto fInterp = dynamic_pointer_cast<NiFloatInterpolator>(file.blocks[fc->interpolator.value])) {
+                        if (fInterp->data.value >= 0 && fInterp->data.value < static_cast<int>(file.blocks.size())) {
+                            if (auto fData = dynamic_pointer_cast<NiFloatData>(file.blocks[fInterp->data.value])) {
+                                if (!fData->data.keys.empty()) {
+                                    SceneAnimationTrack fTrack;
+                                    fTrack.kind = AnimTrackKind::FloatExtraData;
+                                    fTrack.targetName = resolveTargetName(fc->target);
+                                    fTrack.targetBlockIndex = fc->target;
+                                    fTrack.extraDataName = fc->extraDataName;
+                                    fTrack.name = (fTrack.targetName.empty() ? ("Extra #" + std::to_string(fc->target)) : fTrack.targetName) +
+                                                  " (" + (fc->extraDataName.empty() ? "Float" : fc->extraDataName) + ")";
+                                    fTrack.blockIndex = static_cast<int>(i);
+                                    fTrack.flags = fc->flags;
+                                    fTrack.frequency = fc->frequency;
+                                    fTrack.phase = fc->phase;
+                                    fTrack.startTime = fc->startTime;
+                                    fTrack.stopTime = fc->stopTime;
+                                    fTrack.interpolation = static_cast<uint32_t>(fData->data.interpolation);
+                                    for (const auto& fk : fData->data.keys) {
+                                        fTrack.keys.push_back({ fk.time, fk.value, fk.forward, fk.backward, true, fc->extraDataName });
+                                        updateTimeRange(fk.time, fk.time);
+                                    }
+                                    scene.animations.tracks.push_back(std::move(fTrack));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        scene.animations.floatExtraDataControllerCount = floatCtrlCount;
+        if (floatCtrlCount > 0) {
+            groupedFloatExtra.name = "Float Extra Data (" + std::to_string(floatCtrlCount) + " ctrls)";
+            groupedFloatExtra.startTime = (floatMinS <= floatMaxE) ? floatMinS : 0.0f;
+            groupedFloatExtra.stopTime = (floatMinS <= floatMaxE) ? floatMaxE : 0.0f;
+            scene.animations.tracks.push_back(std::move(groupedFloatExtra));
+        }
+
+        for (auto& tr : scene.animations.tracks) {
+            if (!tr.keys.empty()) {
+                float vMin = tr.keys[0].value;
+                float vMax = tr.keys[0].value;
+                for (const auto& k : tr.keys) {
+                    vMin = std::min(vMin, k.value);
+                    vMax = std::max(vMax, k.value);
+                }
+                tr.minVal = vMin;
+                tr.maxVal = vMax;
+            }
+        }
+
+        if (minStart <= maxStop && maxStop > minStart) {
+            scene.animations.startTime = minStart;
+            scene.animations.stopTime = maxStop;
+            scene.animations.duration = maxStop - minStart;
+        }
+        else if (maxStop >= 0.0f) {
+            scene.animations.startTime = 0.0f;
+            scene.animations.stopTime = std::max(maxStop, 1.0f);
+            scene.animations.duration = scene.animations.stopTime;
+        }
+        else {
+            scene.animations.startTime = 0.0f;
+            scene.animations.stopTime = 1.0f;
+            scene.animations.duration = 1.0f;
+        }
+        scene.animations.embeddedTracks = scene.animations.tracks;
+        scene.animations.embeddedStartTime = scene.animations.startTime;
+        scene.animations.embeddedStopTime = scene.animations.stopTime;
+        scene.animations.embeddedDuration = scene.animations.duration;
+    }
+
+    // Resolve bone NiNode block indices -> transformNodeIndices for all skinned meshes
+    for (auto& m : scene.meshes) {
+        if (!m.skin) continue;
+        auto& sd = *m.skin;
+        if (sd.skeletonRootBlockIndex >= 0 &&
+            static_cast<size_t>(sd.skeletonRootBlockIndex) < scene.blockToTransformNode.size()) {
+            sd.skeletonRootNodeIdx = scene.blockToTransformNode[sd.skeletonRootBlockIndex];
+        }
+        sd.boneNodeIndices.resize(sd.boneBlockIndices.size(), -1);
+        for (size_t b = 0; b < sd.boneBlockIndices.size(); ++b) {
+            int blkIdx = sd.boneBlockIndices[b];
+            if (blkIdx >= 0 && static_cast<size_t>(blkIdx) < scene.blockToTransformNode.size()) {
+                sd.boneNodeIndices[b] = scene.blockToTransformNode[blkIdx];
+            }
+        }
     }
 
     static uint64_t nextSceneVersion = 1;

@@ -12,6 +12,8 @@
 #include "Core/Framebuffer.hpp"
 #include "AssetExtraction/MeshExtractor.hpp"
 #include "AssetExtraction/FbxExporter.hpp"
+#include "AssetExtraction/KfmParser.hpp"
+#include "AssetExtraction/KfLoader.hpp"
 #include "AssetExtraction/TextureManager.hpp"
 #include "Rendering/SceneRenderer.hpp"
 #include "UI/ViewerUI.hpp"
@@ -50,6 +52,27 @@ static std::string sanitizeFilename(const std::string& name) {
         }
     }
     return out.empty() ? "export" : out;
+}
+
+static std::string showOpenFileDialog(const char* filter, const char* defExt) {
+#ifdef _WIN32
+    char fileBuf[MAX_PATH] = "";
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = defExt;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameA(&ofn)) {
+        return std::string(fileBuf);
+    }
+    return "";
+#else
+    (void)filter; (void)defExt;
+    return "";
+#endif
 }
 
 static std::string showSaveFbxDialog(const std::string& defaultName) {
@@ -276,6 +299,7 @@ int main(int argc, char** argv) {
             sceneData = MeshExtractor::extractScene(file);
 
             // Bind textures from NiPixelData / NiPersistentSrcTextureRendererData (embedded or parallel external texture NIFs)
+            textureManager.setAllowHashFallback(renderSettings.fallbackHashlessTextures);
             std::string modelDir = fs::path(resolvedPath).parent_path().string();
             textureManager.loadSceneTextures(file, sceneData, ui.getCustomTextureDir(), modelDir);
 
@@ -298,6 +322,7 @@ int main(int argc, char** argv) {
             NiFile file(currentFilePath);
             textureManager.clear();
             textureManager.invalidateDirectoryIndex();
+            textureManager.setAllowHashFallback(renderSettings.fallbackHashlessTextures);
             std::string modelDir = fs::path(currentFilePath).parent_path().string();
             textureManager.loadSceneTextures(file, sceneData, ui.getCustomTextureDir(), modelDir);
         }
@@ -471,6 +496,54 @@ int main(int argc, char** argv) {
         }
         out.flush();
         ui.setExportStatus(true, "Exported HEX: " + fs::path(outPath).filename().string());
+    };
+    ui.onLoadKfDialog = [&]() {
+        std::string kfPath = showOpenFileDialog("Gamebryo Keyframe (*.kf)\0*.kf\0All Files (*.*)\0*.*\0", "kf");
+        if (kfPath.empty()) return;
+        std::string err;
+        if (KfLoader::loadIntoScene(kfPath, sceneData, err)) {
+            ui.setExportStatus(true, "Loaded KF: " + sceneData.animations.externalClipName +
+                               " (" + std::to_string(sceneData.animations.tracks.size()) + " tracks)");
+        }
+        else {
+            ui.setExportStatus(false, err);
+        }
+    };
+    ui.onLoadKfmDialog = [&]() {
+        std::string kfmPath = showOpenFileDialog("Gamebryo KFM (*.kfm)\0*.kfm\0All Files (*.*)\0*.*\0", "kfm");
+        if (kfmPath.empty()) return;
+        KfmFile kfm;
+        std::string err;
+        if (!KfmParser::parse(kfmPath, kfm, err)) {
+            ui.setExportStatus(false, err);
+            return;
+        }
+        ui.loadedKfm = std::move(kfm);
+        ui.activeKfmClipIndex = -1;
+        // Auto-load master NIF if none is loaded or if it exists alongside the KFM
+        std::string masterNif = KfmParser::resolveRelativePath(kfmPath, ui.loadedKfm.nifPath);
+        if (!masterNif.empty() && fs::exists(masterNif) && sceneData.meshes.empty()) {
+            if (ui.onLoadFile) ui.onLoadFile(masterNif);
+        }
+        ui.setExportStatus(true, "Loaded KFM: " + std::to_string(ui.loadedKfm.animations.size()) + " clips");
+    };
+    ui.onSelectKfmClip = [&](int clipIdx) {
+        if (clipIdx < 0 || clipIdx >= static_cast<int>(ui.loadedKfm.animations.size())) return;
+        const auto& anim = ui.loadedKfm.animations[clipIdx];
+        std::string kfPath = KfmParser::resolveRelativePath(ui.loadedKfm.sourcePath, anim.kfPath);
+        std::string err;
+        if (KfLoader::loadIntoScene(kfPath, sceneData, err)) {
+            ui.activeKfmClipIndex = clipIdx;
+            ui.setExportStatus(true, "Playing clip: " + sceneData.animations.externalClipName);
+        }
+        else {
+            ui.setExportStatus(false, err);
+        }
+    };
+    ui.onClearExternalClip = [&]() {
+        KfLoader::restoreEmbeddedTracks(sceneData);
+        ui.activeKfmClipIndex = -1;
+        ui.setExportStatus(true, "Cleared external clip");
     };
     ui.getZoneExplorer().onLoadXmlRequested = [&](const std::string& path) {
         try {

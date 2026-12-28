@@ -39,6 +39,12 @@ void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
 
             ImGui::Separator();
             ImGui::Checkbox("Enable Textures", &ctx.renderSettings.enableTextures);
+            if (ImGui::Checkbox("Fallback Hash Matching", &ctx.renderSettings.fallbackHashlessTextures)) {
+                if (ctx.onReloadTextures) ctx.onReloadTextures();
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("When enabled, missing textures fall back to matching by base name without the __<hash> suffix.\nDisabled by default so only exact texture matches are loaded.");
+            }
             ImGui::InputTextWithHint("Texture Dir", "Drop folder or enter path...", m_customTextureDir, sizeof(m_customTextureDir));
             if (ImGui::Button("Reload Textures")) {
                 if (ctx.onReloadTextures) ctx.onReloadTextures();
@@ -66,6 +72,43 @@ void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                         ImGui::BulletText("%s", missing.c_str());
                     }
                     ImGui::TreePop();
+                }
+            }
+        }
+
+        if (ImGui::CollapsingHeader("External Animations (.kf / .kfm)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::Button("Load .kf...")) {
+                if (ctx.onLoadKfDialog) ctx.onLoadKfDialog();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Load .kfm...")) {
+                if (ctx.onLoadKfmDialog) ctx.onLoadKfmDialog();
+            }
+            if (ctx.sceneData.animations.hasExternalClip) {
+                ImGui::TextColored(ImVec4(0.55f, 0.90f, 1.0f, 1.0f), "Active: %s",
+                                   ctx.sceneData.animations.externalClipName.c_str());
+                if (ImGui::Button("Clear External Clip")) {
+                    if (ctx.onClearExternalClip) ctx.onClearExternalClip();
+                }
+            }
+            if (!ctx.loadedKfm.empty()) {
+                ImGui::TextDisabled("KFM Clips: %zu", ctx.loadedKfm.animations.size());
+                const char* preview = (ctx.activeKfmClipIndex >= 0 &&
+                                       ctx.activeKfmClipIndex < static_cast<int>(ctx.loadedKfm.animations.size()))
+                    ? ctx.loadedKfm.animations[ctx.activeKfmClipIndex].sequenceName.c_str()
+                    : "Select clip...";
+                if (ImGui::BeginCombo("KFM Clip", preview)) {
+                    for (int i = 0; i < static_cast<int>(ctx.loadedKfm.animations.size()); ++i) {
+                        const auto& anim = ctx.loadedKfm.animations[i];
+                        bool isSel = (i == ctx.activeKfmClipIndex);
+                        std::string label = "[" + std::to_string(anim.eventCode) + "] " +
+                            (anim.sequenceName.empty() ? anim.kfPath : anim.sequenceName);
+                        if (ImGui::Selectable(label.c_str(), isSel)) {
+                            if (ctx.onSelectKfmClip) ctx.onSelectKfmClip(i);
+                        }
+                        if (isSel) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
                 }
             }
         }

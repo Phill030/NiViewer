@@ -23,7 +23,8 @@ bool containsCaseInsensitive(std::string_view haystack, std::string_view needleL
 }
 
 const char* getNodeTypeIcon(const std::string& typeName) {
-    if (typeName == "NiMesh" || typeName == "NiTriShape") return ICON_FA_CUBE;
+    if (typeName == "NiMesh" || typeName == "NiTriShape" || typeName == "NiTriStrips") return ICON_FA_CUBE;
+    if (typeName == "NiPSParticleSystem" || typeName == "NiPSMeshParticleSystem") return ICON_FA_FIRE_FLAME_CURVED;
     if (typeName == "NiDirectionalLight") return ICON_FA_SUN;
     if (typeName == "NiPointLight") return ICON_FA_LIGHTBULB;
     if (typeName == "NiAmbientLight") return ICON_FA_CIRCLE_HALF_STROKE;
@@ -51,6 +52,15 @@ bool findAncestorPath(const SceneNodeInfo& node, int targetBlockIndex, std::unor
 } // namespace
 
 void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext& ctx) {
+    // Fast off-screen culling for leaf nodes when not actively scrolling to a target
+    if (node.children.empty() && m_scrollTargetBlockIndex < 0) {
+        float curY = ImGui::GetCursorScreenPos().y;
+        if (curY + m_textLineH < m_clipMinY || curY > m_clipMaxY) {
+            ImGui::Dummy(ImVec2(0.0f, m_textLineH));
+            return;
+        }
+    }
+
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
                                ImGuiTreeNodeFlags_OpenOnDoubleClick |
                                ImGuiTreeNodeFlags_SpanAvailWidth |
@@ -82,7 +92,7 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext
     if (node.isHidden) {
         textColor = ImVec4(0.55f, 0.55f, 0.58f, 1.0f);
     }
-    else if (node.typeName == "NiMesh" || node.typeName == "NiTriShape") {
+    else if (node.typeName == "NiMesh" || node.typeName == "NiTriShape" || node.typeName == "NiTriStrips") {
         textColor = ImVec4(0.82f, 0.95f, 1.0f, 1.0f);
     }
     else if (node.typeName == "NiDirectionalLight" || node.typeName == "NiPointLight" || node.typeName == "NiAmbientLight") {
@@ -393,6 +403,11 @@ void SceneHierarchyView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                 ImGui::TextDisabled("No root nodes found.");
             }
             else {
+                ImVec2 winPos = ImGui::GetWindowPos();
+                ImVec2 winSize = ImGui::GetWindowSize();
+                m_clipMinY = winPos.y - 64.0f;
+                m_clipMaxY = winPos.y + winSize.y + 64.0f;
+                m_textLineH = ImGui::GetTextLineHeight();
                 for (const auto& root : ctx.sceneData.rootNodes) {
                     renderTreeNode(root, ctx);
                 }
