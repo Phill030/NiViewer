@@ -121,6 +121,7 @@ set(HEADER_FILES
     "src/UI/IViewerWindow.hpp"
     "src/UI/ViewerContext.hpp"
     "src/UI/Views/BlockListView.hpp"
+    "src/UI/Views/AnimationTimelineView.hpp"
     "src/UI/Views/SceneHierarchyView.hpp"
     "src/UI/Views/ViewerControlsView.hpp"
     "src/UI/Views/ZoneExplorerView.hpp"
@@ -128,6 +129,8 @@ set(HEADER_FILES
     "src/UI/Views/TexturePreviewView.hpp"
 
     "src/AssetExtraction/MeshExtractor.hpp"
+    "src/AssetExtraction/KfmParser.hpp"
+    "src/AssetExtraction/KfLoader.hpp"
     "src/AssetExtraction/FbxExporter.hpp"
     "src/AssetExtraction/TextureManager.hpp"
     "src/AssetExtraction/ZoneParser.hpp"
@@ -150,6 +153,7 @@ set(SOURCE_FILES
 
     "src/UI/ViewerUI.cpp"
     "src/UI/Views/BlockListView.cpp"
+    "src/UI/Views/AnimationTimelineView.cpp"
     "src/UI/Views/SceneHierarchyView.cpp"
     "src/UI/Views/ViewerControlsView.cpp"
     "src/UI/Views/ZoneExplorerView.cpp"
@@ -157,6 +161,8 @@ set(SOURCE_FILES
     "src/UI/Views/TexturePreviewView.cpp"
 
     "src/AssetExtraction/MeshExtractor.cpp"
+    "src/AssetExtraction/KfmParser.cpp"
+    "src/AssetExtraction/KfLoader.cpp"
     "src/AssetExtraction/FbxExporter.cpp"
     "src/AssetExtraction/TextureManager.cpp"
     "src/AssetExtraction/ZoneParser.cpp"
