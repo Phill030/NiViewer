@@ -3,7 +3,7 @@
 
 ---
 
-C++23 / OpenGL 3.3 desktop application and headless CLI for viewing, inspecting, animating, and exporting Gamebryo/NetImmerse `.nif`, `.kf`, and `.kfm` 3D assets, powered by [NiForge](https://github.com/phill030/NiForge).
+C++23 / OpenGL 3.3 desktop application and headless CLI for viewing, inspecting, animating, and exporting Gamebryo/NetImmerse `.nif`, `.kf`, `.kfm`, and `.wad` (KIWAD) assets, powered by [NiForge](https://github.com/phill030/NiForge).
 
 ## Features
 
@@ -12,6 +12,7 @@ C++23 / OpenGL 3.3 desktop application and headless CLI for viewing, inspecting,
 - Quick camera view presets (Front, Back, Left, Right, Top, Bottom), **Turntable** auto-orbit, and object isolation mode.
 - Async `.nif` loading with live incremental texture streaming and support for embedded/external textures (including 16-bit RGB565, detail maps, glow maps, and cube maps).
 - Scene lighting, clickable **Light** and **Particle Emitter** gizmos with inline floating inspectors, and a **Skeleton / Bone Overlay** with optional bone names.
+- **Particle System (`NiPSys` / `NiMeshParticleSystem`)** support with `NiPSysMeshEmitter` target resolution, alpha/additive blending, and playback even on NIFs with no keyframe tracks.
 - **Debug** view modes: Lit, Normals, Vertex Colors, UV Checker, Wireframe Overlay, and toggleable bounding box.
 - 1:1 PNG screenshot capture (with optional transparent background).
 
@@ -23,8 +24,9 @@ C++23 / OpenGL 3.3 desktop application and headless CLI for viewing, inspecting,
 
 ### Scene Hierarchy, Block List & UI
 - Split **Scene Hierarchy** with a draggable divider between the Node Tree and Meshes List, middle-truncated labels, inline visibility toggles, type filter pills, and double-click / `Shift+F` camera framing.
-- **Block List** inspector with dynamic block-type filtering, `Unimpl` toggle pill, offset column, bottom inspector card, and raw HEX export.
-- **Command Palette (`Ctrl+P`)** to run commands, toggle views, switch fonts, jump to meshes/clips/`#<id>` blocks, or open `.nif` files.
+- **Block List** inspector with dynamic block-type filtering, `Unimpl` toggle pill, offset column, and raw HEX copy/export (including for `.nif` files loaded from `.wad` archives).
+- **WAD Explorer** (streaming, index-only KIWAD reader with on-demand zlib decompression) supporting double-click folder expansion, in-memory `.nif` and texture loading, and drag-and-drop / context-menu `.kf`/`.kfm` loading into the active model.
+- **Command Palette (`Ctrl+P`)** to run commands, toggle views, switch fonts, jump to meshes/clips/`#<id>` blocks, open `.nif` files, or browse a `.wad` archive tree with arrow-key navigation and auto-expand/scroll.
 - Live runtime **Font** switching (`View → Font`, e.g., Default, Geist, Segoe UI, Cascadia Code, Consolas, Arial), **V-Sync** toggle (`Performance → V-Sync`), and a tabbed **Help & Reference** window.
 - **Texture Preview** panel and **Zone Explorer** for browsing `.zone` and WAD archive assets.
 
@@ -45,7 +47,7 @@ C++23 / OpenGL 3.3 desktop application and headless CLI for viewing, inspecting,
 | `Space` / `Home` / `Left` / `Right` | Play/Pause, Reset, or step/snap animation keyframes |
 | `Ctrl+P` | Open Command Palette |
 | `Esc` | Close palette / clear selection |
-| Drag and drop `.nif` / `.kf` / `.kfm` | Load model or animation file |
+| Drag and drop `.nif` / `.kf` / `.kfm` / `.wad` | Load model, animation, or browse WAD archive in Command Palette |
 
 ## Building from Source
 
@@ -111,7 +113,7 @@ NiViewer/
     └── UI/
         ├── ViewerUI.*          # DockSpace layout, menu bar, Command Palette, Help window
         ├── Theme.*             # Dark slate theme and runtime font loading
-        └── Views/              # Viewport, SceneHierarchy, BlockList, AnimationTimeline, ViewerControls, TexturePreview, ZoneExplorer
+        └── Views/              # Viewport, SceneHierarchy, WadExplorer, BlockList, AnimationTimeline, ViewerControls, TexturePreview, ZoneExplorer
 ```
 
 ## License
