@@ -31,24 +31,33 @@ public:
 
     // Callbacks to communicate with main application
     std::function<void(const std::string&)> onLoadFile;
+    std::function<void()> onOpenNifDialog;
     std::function<void()> onReloadTextures;
     std::function<void()> onResetCamera;
     std::function<void()> onExportSceneFbx;
     std::function<void()> onExportSelectedFbx;
     std::function<void(GLuint, const std::string&)> onExportTexturePng;
     std::function<void()> onExportAllTexturesPng;
+    std::function<void(bool)> onSaveScreenshot;
+    std::function<void(bool, int)> onCaptureAnim; // (isGif, fps)
     std::function<void(const NifBlockEntry&)> onExportBlockHex;
-    std::function<void()> onLoadKfDialog;
-    std::function<void()> onLoadKfmDialog;
+    std::function<void()> onLoadAnimDialog;
     std::function<void(int)> onSelectKfmClip;
     std::function<void()> onClearExternalClip;
     KfmFile loadedKfm;
     int activeKfmClipIndex = -1;
+    FbxExportOptions fbxOptions{};
 
-    void setExportStatus(bool success, const std::string& message) {
-        m_exportStatusIsError = !success;
-        m_exportStatusMessage = message;
-    }
+    void setExportStatus(bool success, const std::string& message);
+    void setExportProgress(bool active, float progress, const std::string& message);
+    void showToast(const std::string& message, bool isError = false, float duration = 3.5f);
+
+    struct FontChoice
+    {
+        std::string name;
+        ImFont* font = nullptr;
+    };
+    void setAvailableFonts(std::vector<FontChoice> fonts, int initialIndex = 0);
 
     ViewerUI();
 
@@ -58,7 +67,8 @@ public:
                 OrbitCamera& camera,
                 Framebuffer& fbo,
                 TextureManager& textureManager,
-                const std::string& currentFilePath);
+                const std::string& currentFilePath,
+                const SceneRenderer* renderer = nullptr);
 
     // Typed access for the app code to reach specific windows directly
     // (e.g. feeding ZoneExplorerView data after a WAD loads, or reading
@@ -72,6 +82,39 @@ private:
     bool m_dockLayoutBuilt = false;
     std::string m_exportStatusMessage;
     bool m_exportStatusIsError = false;
+    std::string m_cachedStatusFilePath;
+    std::string m_cachedStatusFileName;
+    bool m_exportInProgress = false;
+    float m_exportProgress = 0.0f;
+    std::string m_exportProgressText;
+
+    struct ToastItem
+    {
+        std::string message;
+        bool isError = false;
+        float remaining = 3.5f;
+        float maxDuration = 3.5f;
+    };
+    std::vector<ToastItem> m_toasts;
+
+    void renderToasts();
+    void renderStatusBar(const SceneData& sceneData, const std::string& currentFilePath);
+    void renderCommandPalette(ViewerContext& ctx);
+    void renderHelpWindow();
+
+    // Command Palette (Ctrl+P)
+    bool m_cmdPaletteOpen = false;
+    bool m_cmdPaletteFocusInput = false;
+    char m_cmdPaletteQuery[160] = "";
+    int m_cmdPaletteSelected = 0;
+
+    // Help & Reference window
+    bool m_helpWindowOpen = false;
+    int m_helpInitialTab = 0;
+
+    // Runtime UI font selection
+    std::vector<FontChoice> m_fonts;
+    int m_activeFontIndex = 0;
 
     // Ownership lives in m_windows; these are non-owning pointers cached
     // at construction time purely for the typed accessors above.
@@ -85,6 +128,10 @@ private:
 
     std::vector<std::unique_ptr<IViewerWindow>> m_windows;
 
-    void renderMainMenuBar(GLFWwindow* window, const SceneData& sceneData);
+    void renderMainMenuBar(GLFWwindow* window,
+                           const SceneData& sceneData,
+                           RenderSettings& renderSettings,
+                           OrbitCamera& camera,
+                           const std::string& currentFilePath);
     void buildDefaultDockLayout(ImGuiID dockspaceId);
 };

@@ -11,6 +11,7 @@ public:
     const char* getTitle() const override { return "Block List"; }
 
     void render(ViewerContext& ctx, ImGuiCond layoutCond) override;
+    void focusBlock(int blockIndex);
 
 private:
     struct TypeFilterEntry
@@ -22,7 +23,9 @@ private:
 
     char m_blockFilter[128] = "";
     std::string m_selectedTypeFilter = "ALL";
+    bool m_unimplementedOnly = false;
     int m_selectedBlockIndex = -1;
+    bool m_scrollToSelected = false;
     std::vector<int> m_filteredIndices;
     std::vector<TypeFilterEntry> m_availableTypes;
     uint64_t m_cachedSceneVersion = UINT64_MAX;

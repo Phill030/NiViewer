@@ -66,7 +66,6 @@ void BlockListView::rebuildAvailableTypes(const SceneData& sceneData) {
         m_availableTypes.push_back(std::move(v));
     }
 
-    // If previously selected type no longer exists in the new file, reset to ALL
     if (m_selectedTypeFilter != "ALL" && typeMap.find(m_selectedTypeFilter) == typeMap.end()) {
         m_selectedTypeFilter = "ALL";
         m_filterDirty = true;
@@ -79,8 +78,19 @@ void BlockListView::renderFilterBar(const SceneData& sceneData) {
         rebuildAvailableTypes(sceneData);
     }
 
-    ImGui::SetNextItemWidth(240.0f);
-    if (ImGui::InputTextWithHint("##blockSearch", "Search by type, name, or ID...", m_blockFilter, sizeof(m_blockFilter))) {
+    size_t unimplCount = 0;
+    for (const auto& t : m_availableTypes) {
+        if (!t.isImplemented) unimplCount += t.count;
+    }
+
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float clearBtnW = 24.0f;
+    const float unimplBtnW = (unimplCount > 0) ? 102.0f : 0.0f;
+    const float comboW = std::min(250.0f, std::max(140.0f, ImGui::GetContentRegionAvail().x * 0.30f));
+    const float searchW = std::max(100.0f, ImGui::GetContentRegionAvail().x - comboW - clearBtnW - (unimplBtnW > 0 ? unimplBtnW + spacing : 0.0f) - spacing * 2.0f);
+
+    ImGui::SetNextItemWidth(searchW);
+    if (ImGui::InputTextWithHint("##blockSearch", ICON_FA_MAGNIFYING_GLASS " Search type, name, or ID...", m_blockFilter, sizeof(m_blockFilter))) {
         m_filterDirty = true;
     }
     ImGui::SameLine();
@@ -105,14 +115,14 @@ void BlockListView::renderFilterBar(const SceneData& sceneData) {
                  m_selectedTypeFilter.c_str(), selCount);
     }
 
-    ImGui::SetNextItemWidth(260.0f);
+    ImGui::SetNextItemWidth(comboW);
     if (selectedIsUnimplemented) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.25f, 1.0f));
     }
     if (ImGui::BeginCombo("##typeFilterCombo", comboPreview)) {
         if (selectedIsUnimplemented) {
             ImGui::PopStyleColor();
-            selectedIsUnimplemented = false; // popped before drawing items
+            selectedIsUnimplemented = false;
         }
 
         char allLabel[64];
@@ -125,7 +135,6 @@ void BlockListView::renderFilterBar(const SceneData& sceneData) {
             }
         }
         if (isAll) ImGui::SetItemDefaultFocus();
-
         ImGui::Separator();
 
         for (const auto& t : m_availableTypes) {
@@ -141,7 +150,7 @@ void BlockListView::renderFilterBar(const SceneData& sceneData) {
                 }
             }
             else {
-                snprintf(itemLabel, sizeof(itemLabel), ICON_FA_TRIANGLE_EXCLAMATION " %s (%zu) - Unimplemented", t.typeName.c_str(), t.count);
+                snprintf(itemLabel, sizeof(itemLabel), ICON_FA_TRIANGLE_EXCLAMATION " %s (%zu)", t.typeName.c_str(), t.count);
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.25f, 1.0f));
                 if (ImGui::Selectable(itemLabel, isSel)) {
                     if (!isSel) {
@@ -159,25 +168,42 @@ void BlockListView::renderFilterBar(const SceneData& sceneData) {
         ImGui::PopStyleColor();
     }
 
+    if (unimplCount > 0) {
+        ImGui::SameLine();
+        if (m_unimplementedOnly) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.36f, 0.10f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.68f, 0.46f, 0.14f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 0.72f, 0.25f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.5f);
+        }
+        else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.12f, 0.15f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.20f, 0.25f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.31f, 0.38f, 0.55f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.82f, 0.65f, 0.34f, 0.85f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        }
+        char uBuf[48];
+        snprintf(uBuf, sizeof(uBuf), ICON_FA_TRIANGLE_EXCLAMATION " Unimpl (%zu)", unimplCount);
+        if (ImGui::Button(uBuf, ImVec2(unimplBtnW, 0))) {
+            m_unimplementedOnly = !m_unimplementedOnly;
+            m_filterDirty = true;
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(4);
+    }
+
     ImGui::SameLine();
-    if (ImGui::Button("Clear")) {
-        if (m_blockFilter[0] != '\0' || m_selectedTypeFilter != "ALL") {
+    if (ImGui::Button(ICON_FA_XMARK "##clrBlk", ImVec2(clearBtnW, 0))) {
+        if (m_blockFilter[0] != '\0' || m_selectedTypeFilter != "ALL" || m_unimplementedOnly) {
             m_blockFilter[0] = '\0';
             m_selectedTypeFilter = "ALL";
+            m_unimplementedOnly = false;
             m_filterDirty = true;
         }
     }
-
-    // Show inline warning if filtering an unimplemented type
-    if (m_selectedTypeFilter != "ALL") {
-        for (const auto& t : m_availableTypes) {
-            if (t.typeName == m_selectedTypeFilter && !t.isImplemented) {
-                ImGui::SameLine();
-                ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), ICON_FA_TRIANGLE_EXCLAMATION " Parser not implemented (right-click a block to export HEX)");
-                break;
-            }
-        }
-    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clear search and filters");
 }
 
 void BlockListView::rebuildFilteredIndices(const SceneData& sceneData) {
@@ -194,9 +220,8 @@ void BlockListView::rebuildFilteredIndices(const SceneData& sceneData) {
     char idxBuf[32];
     for (size_t i = 0; i < sceneData.allBlocks.size(); ++i) {
         const auto& b = sceneData.allBlocks[i];
-        if (hasTypeFilter && b.typeName != m_selectedTypeFilter) {
-            continue;
-        }
+        if (m_unimplementedOnly && b.isImplemented) continue;
+        if (hasTypeFilter && b.typeName != m_selectedTypeFilter) continue;
         if (hasTextFilter) {
             int idxLen = snprintf(idxBuf, sizeof(idxBuf), "%d", b.index);
             std::string_view idxView(idxBuf, idxLen > 0 ? static_cast<size_t>(idxLen) : 0);
@@ -214,22 +239,43 @@ void BlockListView::rebuildFilteredIndices(const SceneData& sceneData) {
     m_filterDirty = false;
 }
 
+void BlockListView::focusBlock(int blockIndex) {
+    m_selectedBlockIndex = blockIndex;
+    m_selectedTypeFilter = "ALL";
+    m_unimplementedOnly = false;
+    m_blockFilter[0] = '\0';
+    m_filterDirty = true;
+    m_scrollToSelected = true;
+}
+
 void BlockListView::renderTable(ViewerContext& ctx) {
     const SceneData& sceneData = ctx.sceneData;
-    float inspectorReserve = (m_selectedBlockIndex >= 0 && m_selectedBlockIndex < (int)sceneData.allBlocks.size()) ? 78.0f : 0.0f;
+    const bool hasSel = (m_selectedBlockIndex >= 0 && m_selectedBlockIndex < static_cast<int>(sceneData.allBlocks.size()));
+    float inspectorReserve = hasSel ? 86.0f : 0.0f;
     float tableHeight = std::max(80.0f, ImGui::GetContentRegionAvail().y - inspectorReserve);
 
-    if (ImGui::BeginTable("BlockTable", 5,
-                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+    if (ImGui::BeginTable("BlockTable", 6,
+                          ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
                           ImVec2(0, tableHeight))) {
 
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 55.0f);
+        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 56.0f);
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 210.0f);
-        ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 0.35f);
-        ImGui::TableSetupColumn("Details", ImGuiTableColumnFlags_WidthStretch, 0.5f);
-        ImGui::TableSetupColumn("Bytes", ImGuiTableColumnFlags_WidthFixed, 75.0f);
+        ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 0.30f);
+        ImGui::TableSetupColumn("Details", ImGuiTableColumnFlags_WidthStretch, 0.50f);
+        ImGui::TableSetupColumn("Offset", ImGuiTableColumnFlags_WidthFixed, 76.0f);
+        ImGui::TableSetupColumn("Bytes", ImGuiTableColumnFlags_WidthFixed, 68.0f);
         ImGui::TableHeadersRow();
+
+        if (m_scrollToSelected && m_selectedBlockIndex >= 0) {
+            for (int row = 0; row < static_cast<int>(m_filteredIndices.size()); ++row) {
+                if (sceneData.allBlocks[m_filteredIndices[row]].index == m_selectedBlockIndex) {
+                    ImGui::SetScrollY(row * ImGui::GetTextLineHeightWithSpacing());
+                    break;
+                }
+            }
+            m_scrollToSelected = false;
+        }
 
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(m_filteredIndices.size()));
@@ -243,16 +289,15 @@ void BlockListView::renderTable(ViewerContext& ctx) {
                 ImGui::TableSetColumnIndex(0);
 
                 char label[32];
-                snprintf(label, sizeof(label), "[%d]", block.index);
+                snprintf(label, sizeof(label), "#%d", block.index);
                 bool isSelected = (m_selectedBlockIndex == block.index);
                 if (ImGui::Selectable(label, isSelected, ImGuiSelectableFlags_SpanAllColumns)) {
                     m_selectedBlockIndex = block.index;
                 }
 
-                // Right-click context menu on any block row
                 if (ImGui::BeginPopupContextItem("BlockRowCtx")) {
                     m_selectedBlockIndex = block.index;
-                    ImGui::TextDisabled("Block [%d] %s (%u bytes @ 0x%llX)",
+                    ImGui::TextDisabled("Block #%d  %s  (%u B @ 0x%llX)",
                                         block.index, block.typeName.c_str(), block.sizeBytes,
                                         static_cast<unsigned long long>(block.fileOffset));
                     if (!block.isImplemented) {
@@ -260,18 +305,26 @@ void BlockListView::renderTable(ViewerContext& ctx) {
                     }
                     ImGui::Separator();
 
-                    if (ImGui::MenuItem("Export Bytes as HEX (.txt)...", nullptr, false, block.sizeBytes > 0)) {
-                        if (ctx.onExportBlockHex) {
-                            ctx.onExportBlockHex(block);
-                        }
-                    }
-                    if (ImGui::MenuItem("Copy HEX Bytes to Clipboard", nullptr, false, block.sizeBytes > 0)) {
-                        std::string hexStr = readBlockHexPreview(ctx.currentFilePath, block);
-                        if (!hexStr.empty()) {
-                            ImGui::SetClipboardText(hexStr.c_str());
-                        }
+                    if (ImGui::MenuItem(ICON_FA_SITEMAP " Select in Node Tree")) {
+                        if (ctx.onJumpToNode) ctx.onJumpToNode(block.index);
                     }
                     ImGui::Separator();
+                    if (ImGui::MenuItem(ICON_FA_FILE_EXPORT " Export HEX...", nullptr, false, block.sizeBytes > 0)) {
+                        if (ctx.onExportBlockHex) ctx.onExportBlockHex(block);
+                    }
+                    if (ImGui::MenuItem(ICON_FA_COPY " Copy HEX Bytes", nullptr, false, block.sizeBytes > 0)) {
+                        std::string hexStr = readBlockHexPreview(ctx.currentFilePath, block);
+                        if (!hexStr.empty()) ImGui::SetClipboardText(hexStr.c_str());
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Copy Name", nullptr, false, !block.name.empty())) {
+                        ImGui::SetClipboardText(block.name.c_str());
+                    }
+                    if (ImGui::MenuItem("Copy Offset")) {
+                        char offBuf[32];
+                        snprintf(offBuf, sizeof(offBuf), "0x%llX", static_cast<unsigned long long>(block.fileOffset));
+                        ImGui::SetClipboardText(offBuf);
+                    }
                     if (ImGui::MenuItem("Copy Block Info")) {
                         char infoBuf[256];
                         snprintf(infoBuf, sizeof(infoBuf), "Block [%d] %s %s (offset=0x%llX, size=%u)",
@@ -284,30 +337,25 @@ void BlockListView::renderTable(ViewerContext& ctx) {
 
                 ImGui::TableSetColumnIndex(1);
                 if (block.isImplemented) {
-                    ImGui::TextUnformatted(block.typeName.c_str());
+                    ImGui::TextColored(ImVec4(0.78f, 0.88f, 1.0f, 1.0f), "%s", block.typeName.c_str());
                 }
                 else {
                     ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), ICON_FA_TRIANGLE_EXCLAMATION " %s", block.typeName.c_str());
                 }
 
                 ImGui::TableSetColumnIndex(2);
-                if (!block.name.empty()) {
-                    ImGui::TextUnformatted(block.name.c_str());
-                }
-                else {
-                    ImGui::TextDisabled("-");
-                }
+                if (!block.name.empty()) ImGui::TextUnformatted(block.name.c_str());
+                else ImGui::TextDisabled("-");
 
                 ImGui::TableSetColumnIndex(3);
-                if (!block.details.empty()) {
-                    ImGui::TextUnformatted(block.details.c_str());
-                }
-                else {
-                    ImGui::TextDisabled("-");
-                }
+                if (!block.details.empty()) ImGui::TextUnformatted(block.details.c_str());
+                else ImGui::TextDisabled("-");
 
                 ImGui::TableSetColumnIndex(4);
-                ImGui::Text("%u", block.sizeBytes);
+                ImGui::TextDisabled("0x%llX", static_cast<unsigned long long>(block.fileOffset));
+
+                ImGui::TableSetColumnIndex(5);
+                ImGui::TextDisabled("%u", block.sizeBytes);
 
                 ImGui::PopID();
             }
@@ -317,21 +365,7 @@ void BlockListView::renderTable(ViewerContext& ctx) {
 }
 
 void BlockListView::renderInspector(const SceneData& sceneData) {
-    if (m_selectedBlockIndex >= 0 && m_selectedBlockIndex < (int)sceneData.allBlocks.size()) {
-        const auto& sel = sceneData.allBlocks[m_selectedBlockIndex];
-        ImGui::Separator();
-        ImGui::TextColored(sel.isImplemented ? ImVec4(0.35f, 0.75f, 1.0f, 1.0f) : ImVec4(1.0f, 0.72f, 0.25f, 1.0f),
-                           "%sBlock [%d] - %s", sel.isImplemented ? "" : ICON_FA_TRIANGLE_EXCLAMATION " ", sel.index, sel.typeName.c_str());
-        ImGui::SameLine();
-        ImGui::TextDisabled("(Offset: 0x%llX | Size: %u bytes)",
-                            static_cast<unsigned long long>(sel.fileOffset), sel.sizeBytes);
-        if (!sel.name.empty()) {
-            ImGui::Text("Object Name: %s", sel.name.c_str());
-        }
-        if (!sel.details.empty()) {
-            ImGui::Text("Properties / Info: %s", sel.details.c_str());
-        }
-    }
+    (void)sceneData;
 }
 
 void BlockListView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
@@ -343,11 +377,54 @@ void BlockListView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
             rebuildFilteredIndices(sceneData);
         }
 
-        ImGui::TextDisabled("Showing %zu / %zu blocks  |  Right-click any row to export HEX",
+        ImGui::TextDisabled("%zu / %zu blocks  |  Right-click any row for options",
                             m_filteredIndices.size(), sceneData.allBlocks.size());
 
         renderTable(ctx);
-        renderInspector(sceneData);
+
+        // Polished Inspector Card for the selected block
+        if (m_selectedBlockIndex >= 0 && m_selectedBlockIndex < static_cast<int>(sceneData.allBlocks.size())) {
+            const auto& sel = sceneData.allBlocks[m_selectedBlockIndex];
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.13f, 0.17f, 1.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 5.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 7.0f));
+            if (ImGui::BeginChild("##BlockInspectorCard", ImVec2(0.0f, 78.0f), ImGuiChildFlags_Borders)) {
+                ImGui::TextColored(sel.isImplemented ? ImVec4(0.45f, 0.80f, 1.0f, 1.0f) : ImVec4(1.0f, 0.72f, 0.25f, 1.0f),
+                                   "%s #%d  %s", sel.isImplemented ? ICON_FA_CUBE : ICON_FA_TRIANGLE_EXCLAMATION,
+                                   sel.index, sel.typeName.c_str());
+                ImGui::SameLine(0.0f, 12.0f);
+                ImGui::TextDisabled("Offset 0x%llX  |  %u bytes",
+                                    static_cast<unsigned long long>(sel.fileOffset), sel.sizeBytes);
+
+                float rightBtnsX = ImGui::GetWindowWidth() - 252.0f;
+                if (rightBtnsX > ImGui::GetCursorPosX() + 12.0f) {
+                    ImGui::SameLine(rightBtnsX);
+                    if (ImGui::SmallButton(ICON_FA_SITEMAP " In Tree")) {
+                        if (ctx.onJumpToNode) ctx.onJumpToNode(sel.index);
+                    }
+                    ImGui::SameLine(0.0f, 4.0f);
+                    if (ImGui::SmallButton(ICON_FA_COPY " Offset")) {
+                        char offBuf[32];
+                        snprintf(offBuf, sizeof(offBuf), "0x%llX", static_cast<unsigned long long>(sel.fileOffset));
+                        ImGui::SetClipboardText(offBuf);
+                    }
+                    ImGui::SameLine(0.0f, 4.0f);
+                    if (ImGui::SmallButton(ICON_FA_FILE_EXPORT " HEX")) {
+                        if (ctx.onExportBlockHex) ctx.onExportBlockHex(sel);
+                    }
+                }
+
+                if (!sel.name.empty()) {
+                    ImGui::Text("Name: %s", sel.name.c_str());
+                }
+                if (!sel.details.empty()) {
+                    ImGui::TextDisabled("%s", sel.details.c_str());
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor();
+        }
     }
     ImGui::End();
 }

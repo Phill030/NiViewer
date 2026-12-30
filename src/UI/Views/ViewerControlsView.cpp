@@ -1,6 +1,7 @@
 #include "ViewerControlsView.hpp"
 #include "UI/ViewerContext.hpp"
 #include <IconsFontAwesome6.h>
+#include <algorithm>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -8,146 +9,167 @@ namespace fs = std::filesystem;
 void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
     (void)layoutCond;
     ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowSizeConstraints(ImVec2(240.0f, 200.0f), ImVec2(FLT_MAX, FLT_MAX));
     if (ImGui::Begin(getTitle(), openPtr())) {
-        if (ImGui::CollapsingHeader("File & Textures", ImGuiTreeNodeFlags_DefaultOpen)) {
-            if (m_cachedFilePath != ctx.currentFilePath) {
-                m_cachedFilePath = ctx.currentFilePath;
-                m_cachedFilename = ctx.currentFilePath.empty() ? "" : fs::path(ctx.currentFilePath).filename().string();
-            }
-            ImGui::Text("Model: %s", m_cachedFilename.empty() ? "(none)" : m_cachedFilename.c_str());
-            if (!ctx.currentFilePath.empty() && ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", ctx.currentFilePath.c_str());
-            }
+        const float availW = ImGui::GetContentRegionAvail().x;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const float halfW = std::max(40.0f, (availW - spacing) * 0.5f);
 
-            if (ImGui::Button("Reset Camera")) {
+        // --- Camera & Export ---
+        if (ImGui::CollapsingHeader(ICON_FA_CUBE "  Camera & Export", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::Button(ICON_FA_CROSSHAIRS " Reset Camera", ImVec2(halfW, 0))) {
                 if (ctx.onResetCamera) ctx.onResetCamera();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Export as .fbx")) {
+            if (ImGui::Button(ICON_FA_FILE_EXPORT " Export", ImVec2(halfW, 0))) {
                 if (ctx.onExportSceneFbx) ctx.onExportSceneFbx();
             }
-            if (ctx.sceneData.selection.hasSelection()) {
+            ImGui::Checkbox("Turntable", &ctx.camera.turntableEnabled);
+            if (ctx.camera.turntableEnabled) {
                 ImGui::SameLine();
-                if (ImGui::Button("Export Selected (.fbx)")) {
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                ImGui::SliderFloat("##turntableSpeed", &ctx.camera.turntableSpeed, -180.0f, 180.0f, "%.0f deg/s");
+            }
+            if (ctx.sceneData.selection.hasSelection()) {
+                if (ImGui::Button(ICON_FA_OBJECT_GROUP " Export Selected", ImVec2(-FLT_MIN, 0))) {
                     if (ctx.onExportSelectedFbx) ctx.onExportSelectedFbx();
                 }
             }
-            if (!ctx.exportStatusMessage.empty()) {
-                ImVec4 statusCol = ctx.exportStatusIsError ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : ImVec4(0.4f, 1.0f, 0.4f, 1.0f);
-                ImGui::TextColored(statusCol, "%s", ctx.exportStatusMessage.c_str());
+            if (ImGui::TreeNode("FBX Export Options")) {
+                ImGui::Checkbox("Skeleton & Skinning", &ctx.fbxOptions.includeSkin);
+                ImGui::Checkbox("Detail Textures", &ctx.fbxOptions.includeDetailTextures);
+                ImGui::Checkbox("Lights", &ctx.fbxOptions.includeLights);
+                ImGui::Checkbox("Recenter Selected", &ctx.fbxOptions.recenterSelected);
+                ImGui::Checkbox("Hidden Meshes", &ctx.fbxOptions.includeHidden);
+                ImGui::Checkbox("Blender Setup Script (.py)", &ctx.fbxOptions.generateBlenderScript);
+                ImGui::TreePop();
+            }
+        }
+
+        // --- Textures ---
+        if (ImGui::CollapsingHeader(ICON_FA_IMAGE "  Textures", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::BeginTable("##TexToggles", 2, ImGuiTableFlags_SizingStretchSame)) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::Checkbox("Enable", &ctx.renderSettings.enableTextures);
+                ImGui::TableSetColumnIndex(1);
+                if (ImGui::Checkbox("Hash Fallback", &ctx.renderSettings.fallbackHashlessTextures)) {
+                    if (ctx.onReloadTextures) ctx.onReloadTextures();
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("When enabled, missing textures fall back to matching by base name without the __<hash> suffix.");
+                }
+                ImGui::EndTable();
             }
 
-            ImGui::Separator();
-            ImGui::Checkbox("Enable Textures", &ctx.renderSettings.enableTextures);
-            if (ImGui::Checkbox("Fallback Hash Matching", &ctx.renderSettings.fallbackHashlessTextures)) {
-                if (ctx.onReloadTextures) ctx.onReloadTextures();
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("When enabled, missing textures fall back to matching by base name without the __<hash> suffix.\nDisabled by default so only exact texture matches are loaded.");
-            }
-            ImGui::InputTextWithHint("Texture Dir", "Drop folder or enter path...", m_customTextureDir, sizeof(m_customTextureDir));
-            if (ImGui::Button("Reload Textures")) {
+            ImGui::TextDisabled("Texture Directory");
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputTextWithHint("##texDirInput", "Drop folder or enter path...", m_customTextureDir, sizeof(m_customTextureDir));
+
+            const float curAvailW = ImGui::GetContentRegionAvail().x;
+            const float curHalfW = std::max(40.0f, (curAvailW - spacing) * 0.5f);
+            if (ImGui::Button(ICON_FA_ROTATE_RIGHT " Reload", ImVec2(curHalfW, 0))) {
                 if (ctx.onReloadTextures) ctx.onReloadTextures();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Clear Dir")) {
+            if (ImGui::Button(ICON_FA_XMARK " Clear Dir", ImVec2(curHalfW, 0))) {
                 m_customTextureDir[0] = '\0';
                 if (ctx.onReloadTextures) ctx.onReloadTextures();
             }
 
-            ImGui::Text("Loaded Textures: %zu", ctx.textureManager.getLoadedTextureCount());
-            if (ImGui::Button("Preview / Export Textures")) {
-                if (ctx.onOpenTexturesWindow) ctx.onOpenTexturesWindow();
+            const size_t loadedCount = ctx.textureManager.getLoadedTextureCount();
+            const size_t missingCount = ctx.textureManager.getMissingTextureCount();
+            ImGui::Spacing();
+            ImGui::TextColored(ImVec4(0.55f, 0.90f, 0.65f, 1.0f), ICON_FA_CIRCLE_CHECK " %zu loaded", loadedCount);
+            if (missingCount > 0) {
+                ImGui::SameLine(0.0f, 12.0f);
+                ImGui::TextColored(ImVec4(1.0f, 0.48f, 0.42f, 1.0f), ICON_FA_TRIANGLE_EXCLAMATION " %zu missing", missingCount);
             }
-            if (ctx.textureManager.getLoadedTextureCount() > 0) {
+
+            if (loadedCount > 0) {
+                if (ImGui::Button(ICON_FA_IMAGES " Preview", ImVec2(curHalfW, 0))) {
+                    if (ctx.onOpenTexturesWindow) ctx.onOpenTexturesWindow();
+                }
                 ImGui::SameLine();
-                if (ImGui::Button("Export All (.png)")) {
+                if (ImGui::Button(ICON_FA_DOWNLOAD " Export All", ImVec2(curHalfW, 0))) {
                     if (ctx.onExportAllTexturesPng) ctx.onExportAllTexturesPng();
                 }
             }
-            if (ctx.textureManager.getMissingTextureCount() > 0) {
-                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Missing Textures: %zu", ctx.textureManager.getMissingTextureCount());
+            else {
+                if (ImGui::Button(ICON_FA_IMAGES " Preview Textures", ImVec2(-FLT_MIN, 0))) {
+                    if (ctx.onOpenTexturesWindow) ctx.onOpenTexturesWindow();
+                }
+            }
+
+            if (missingCount > 0) {
                 if (ImGui::TreeNode("Missing Texture List")) {
                     for (const auto& missing : ctx.textureManager.getMissingTextures()) {
-                        ImGui::BulletText("%s", missing.c_str());
+                        ImGui::TextWrapped(ICON_FA_CIRCLE_DOT " %s", missing.c_str());
                     }
                     ImGui::TreePop();
                 }
             }
         }
 
-        if (ImGui::CollapsingHeader("External Animations (.kf / .kfm)", ImGuiTreeNodeFlags_DefaultOpen)) {
-            if (ImGui::Button("Load .kf...")) {
-                if (ctx.onLoadKfDialog) ctx.onLoadKfDialog();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Load .kfm...")) {
-                if (ctx.onLoadKfmDialog) ctx.onLoadKfmDialog();
-            }
-            if (ctx.sceneData.animations.hasExternalClip) {
-                ImGui::TextColored(ImVec4(0.55f, 0.90f, 1.0f, 1.0f), "Active: %s",
-                                   ctx.sceneData.animations.externalClipName.c_str());
-                if (ImGui::Button("Clear External Clip")) {
-                    if (ctx.onClearExternalClip) ctx.onClearExternalClip();
+        // --- Rendering ---
+        if (ImGui::CollapsingHeader(ICON_FA_SLIDERS "  Rendering", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::BeginTable("##RenderToggles", 2, ImGuiTableFlags_SizingStretchSame)) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::Checkbox("Wireframe", &ctx.renderSettings.wireframe);
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Checkbox("Backface Cull", &ctx.renderSettings.culling);
+
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::Checkbox("Normal Colors", &ctx.renderSettings.useNormalsColor);
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Checkbox("Floor Grid", &ctx.renderSettings.showFloorGrid);
+
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::Checkbox("Show Hidden", &ctx.renderSettings.showHidden);
+                if (ctx.sceneData.hiddenMeshCount > 0 && ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("%zu hidden mesh(es) in scene", ctx.sceneData.hiddenMeshCount);
                 }
-            }
-            if (!ctx.loadedKfm.empty()) {
-                ImGui::TextDisabled("KFM Clips: %zu", ctx.loadedKfm.animations.size());
-                const char* preview = (ctx.activeKfmClipIndex >= 0 &&
-                                       ctx.activeKfmClipIndex < static_cast<int>(ctx.loadedKfm.animations.size()))
-                    ? ctx.loadedKfm.animations[ctx.activeKfmClipIndex].sequenceName.c_str()
-                    : "Select clip...";
-                if (ImGui::BeginCombo("KFM Clip", preview)) {
-                    for (int i = 0; i < static_cast<int>(ctx.loadedKfm.animations.size()); ++i) {
-                        const auto& anim = ctx.loadedKfm.animations[i];
-                        bool isSel = (i == ctx.activeKfmClipIndex);
-                        std::string label = "[" + std::to_string(anim.eventCode) + "] " +
-                            (anim.sequenceName.empty() ? anim.kfPath : anim.sequenceName);
-                        if (ImGui::Selectable(label.c_str(), isSel)) {
-                            if (ctx.onSelectKfmClip) ctx.onSelectKfmClip(i);
-                        }
-                        if (isSel) ImGui::SetItemDefaultFocus();
-                    }
-                    ImGui::EndCombo();
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Checkbox("Scene Lights", &ctx.renderSettings.useSceneLights);
+
+                if (!ctx.sceneData.lights.empty()) {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::Checkbox("Light Gizmos", &ctx.renderSettings.showLightGizmos);
                 }
-            }
-        }
-
-        if (ImGui::CollapsingHeader("Render Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::Checkbox("Wireframe", &ctx.renderSettings.wireframe);
-            ImGui::SameLine();
-            ImGui::Checkbox("Backface Culling", &ctx.renderSettings.culling);
-            ImGui::Checkbox("Show Normal Colors", &ctx.renderSettings.useNormalsColor);
-
-            ImGui::Checkbox("Show Hidden", &ctx.renderSettings.showHidden);
-            if (ctx.sceneData.hiddenMeshCount > 0) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("(%zu hidden)", ctx.sceneData.hiddenMeshCount);
+                ImGui::EndTable();
             }
 
-            ImGui::Separator();
-            ImGui::Checkbox("Use NIF Scene Lights", &ctx.renderSettings.useSceneLights);
+            ImGui::Spacing();
+            ImGui::TextDisabled("Background Preset");
+            const char* bgPresets[] = { "Dark Slate", "Midnight", "Neutral Gray", "Black", "Magenta (Alpha)" };
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::Combo("##bgPresetCombo", &ctx.renderSettings.bgPreset, bgPresets, IM_ARRAYSIZE(bgPresets));
+
             if (!ctx.sceneData.lights.empty()) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("(%zu)", ctx.sceneData.lights.size());
-                ImGui::Checkbox("Show Light Gizmos", &ctx.renderSettings.showLightGizmos);
-
-                if (ImGui::TreeNode("Scene Lights")) {
+                char lightsHdr[64];
+                snprintf(lightsHdr, sizeof(lightsHdr), "Scene Lights (%zu)", ctx.sceneData.lights.size());
+                if (ImGui::TreeNode(lightsHdr)) {
                     for (size_t i = 0; i < ctx.sceneData.lights.size(); ++i) {
                         auto& light = ctx.sceneData.lights[i];
                         ImGui::PushID(static_cast<int>(i));
                         ImGui::Checkbox("##en", &light.enabled);
-                        ImGui::SameLine();
+                        ImGui::SameLine(0.0f, 4.0f);
                         const glm::vec3& swatchCol = (light.type == SceneLightType::Ambient) ? light.ambientColor : light.diffuseColor;
                         ImGui::ColorButton("##col",
                                            ImVec4(swatchCol.r, swatchCol.g, swatchCol.b, 1.0f),
                                            ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
-                                           ImVec2(14, 14));
-                        ImGui::SameLine();
+                                           ImVec2(12, 12));
+                        ImGui::SameLine(0.0f, 5.0f);
                         const char* icon = ICON_FA_LIGHTBULB;
                         if (light.type == SceneLightType::Directional) icon = ICON_FA_SUN;
                         else if (light.type == SceneLightType::Ambient) icon = ICON_FA_CIRCLE_HALF_STROKE;
-                        ImGui::Text("%s %s (%.2f)", icon, light.name.c_str(), light.dimmer);
+                        ImGui::TextUnformatted(icon);
+                        ImGui::SameLine(0.0f, 5.0f);
+                        ImGui::Text("%s", light.name.c_str());
                         if (ImGui::IsItemHovered()) {
                             if (light.type == SceneLightType::Directional) {
                                 ImGui::SetTooltip("NiDirectionalLight #%d\nDimmer: %.2f\nDir: (%.2f, %.2f, %.2f)\nDiffuse: (%.2f, %.2f, %.2f)",
@@ -175,13 +197,38 @@ void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
             }
         }
 
-        if (ImGui::CollapsingHeader("Statistics", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::Text("Total NIF Blocks: %zu", ctx.sceneData.allBlocks.size());
-            ImGui::Text("Meshes: %zu (%zu visible, %zu hidden)", ctx.sceneData.meshes.size(),
-                        ctx.sceneData.meshes.size() - ctx.sceneData.hiddenMeshCount, ctx.sceneData.hiddenMeshCount);
-            ImGui::Text("Vertices: %u", ctx.sceneData.totalVertices);
-            ImGui::Text("Triangles: %u", ctx.sceneData.totalTriangles);
-            ImGui::Text("Framerate: %.1f FPS (%.2f ms)", io.Framerate, 1000.0f / io.Framerate);
+        // --- Statistics ---
+        if (ImGui::CollapsingHeader(ICON_FA_CHART_SIMPLE "  Statistics", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::BeginTable("##StatsTable", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+                ImGui::TableSetupColumn("Metric", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 96.0f);
+
+                auto statRow = [](const char* k, const char* fmt, ...) {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::TextDisabled("%s", k);
+                    ImGui::TableSetColumnIndex(1);
+                    char buf[64];
+                    va_list args;
+                    va_start(args, fmt);
+                    vsnprintf(buf, sizeof(buf), fmt, args);
+                    va_end(args);
+                    float rw = ImGui::CalcTextSize(buf).x;
+                    float colW = ImGui::GetContentRegionAvail().x;
+                    if (colW > rw) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + colW - rw);
+                    ImGui::TextUnformatted(buf);
+                };
+
+                const size_t visMeshes = (ctx.sceneData.meshes.size() >= ctx.sceneData.hiddenMeshCount)
+                    ? (ctx.sceneData.meshes.size() - ctx.sceneData.hiddenMeshCount)
+                    : 0;
+                statRow("NIF Blocks", "%zu", ctx.sceneData.allBlocks.size());
+                statRow("Meshes", "%zu (%zu hid)", visMeshes, ctx.sceneData.hiddenMeshCount);
+                statRow("Vertices", "%u", ctx.sceneData.totalVertices);
+                statRow("Triangles", "%u", ctx.sceneData.totalTriangles);
+                statRow("Framerate", "%.0f FPS", io.Framerate);
+                ImGui::EndTable();
+            }
         }
     }
     ImGui::End();

@@ -20,6 +20,7 @@ struct ViewerContext
     GLFWwindow* window;
     SceneData& sceneData;
     RenderSettings& renderSettings;
+    const SceneRenderer* renderer;
     OrbitCamera& camera;
     Framebuffer& fbo;
     TextureManager& textureManager;
@@ -33,14 +34,22 @@ struct ViewerContext
     std::function<void()>& onExportSelectedFbx;
     std::function<void(GLuint, const std::string&)>& onExportTexturePng;
     std::function<void()>& onExportAllTexturesPng;
+    std::function<void(bool)>& onSaveScreenshot;
+    std::function<void(bool, int)>& onCaptureAnim;
     std::function<void()>& onOpenTexturesWindow;
     std::function<void(const NifBlockEntry&)>& onExportBlockHex;
-    std::function<void()>& onLoadKfDialog;
-    std::function<void()>& onLoadKfmDialog;
+    std::function<void()>& onLoadAnimDialog;
     std::function<void(int)>& onSelectKfmClip;
     std::function<void()>& onClearExternalClip;
+    std::function<void(int)>& onJumpToNode;
+    std::function<void(int)>& onJumpToBlock;
     const KfmFile& loadedKfm;
     int activeKfmClipIndex;
+    FbxExportOptions& fbxOptions;
+
+    bool exportInProgress;
+    float exportProgress;
+    const std::string& exportProgressText;
 
     const std::string& exportStatusMessage;
     bool exportStatusIsError;

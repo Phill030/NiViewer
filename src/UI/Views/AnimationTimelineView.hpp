@@ -16,7 +16,29 @@ private:
     float m_currentTime = 0.0f;
     int m_speedIndex = 4; // 1.0x
     uint64_t m_lastSceneVersion = UINT64_MAX;
+    uint64_t m_lastAnimVersion = UINT64_MAX;
     bool m_scrubbing = false;
+
+    // Toolbar search & filter state
+    char m_trackSearch[128] = "";
+    char m_kfmSearch[128] = "";
+    uint32_t m_typeFilterMask = 0; // 0 = show all types; otherwise bit (1u << kind)
+    bool m_hideEmptyTracks = false;
+    int m_captureFps = 30;
+
+    // Resizable label splitter & horizontal zoom/pan
+    float m_labelColW = 280.0f;
+    bool m_draggingSplitter = false;
+    float m_zoom = 1.0f;
+    float m_panOffset = 0.0f; // in normalized [0, 1] time-span units
+
+    // Ruler loop sub-range drag, snap-to-keyframe & time display mode
+    bool m_showFrames = false;
+    bool m_snapToKeys = true;
+    bool m_draggingLoopRange = false;
+    float m_loopDragAnchor = 0.0f;
+    int m_ctxTrackIndex = -1;
+    static constexpr float kFps = 30.0f;
 
     // Flat O(1) multi-selection & track visibility filter (zero hash lookups per frame)
     std::vector<uint8_t> m_selectedMask;
