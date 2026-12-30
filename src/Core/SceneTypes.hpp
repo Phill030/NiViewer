@@ -2,6 +2,7 @@
 #include <glad/gl.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -28,6 +29,7 @@ struct RenderableMesh
     GLuint ebo = 0;
     uintptr_t sharedIndexByteOffset = 0;
     int staticTransformId = 0;
+    bool bakedWorldInSharedVbo = false;
     unsigned int indexCount = 0;
     unsigned int vertexCount = 0;
     std::vector<Vertex> vertices;
@@ -89,6 +91,7 @@ struct RenderableMesh
     bool noSorter = false;
     bool isBillboard = false;
     uint8_t billboardMode = 0;
+    int billboardNodeIdx = -1;
 
     // Depth / ZBuffer properties
     bool depthTest = true;
@@ -97,6 +100,7 @@ struct RenderableMesh
 
     // Material traits (from NiMaterialProperty)
     bool hasMaterial = false;
+    bool hasSpecular = false; // Enabled only when an NiSpecularProperty with bit 0 set is attached
     glm::vec3 ambientColor{ 0.35f, 0.35f, 0.35f };
     glm::vec3 diffuseColor{ 1.0f, 1.0f, 1.0f };
     glm::vec3 specularColor{ 0.0f, 0.0f, 0.0f };
@@ -339,6 +343,16 @@ struct SceneAnimationTrack
     std::vector<float> morphWeightPoses;
 };
 
+struct FbxExportOptions
+{
+    bool includeSkin = true;
+    bool includeDetailTextures = true;
+    bool includeLights = true;
+    bool recenterSelected = true;
+    bool includeHidden = false;
+    bool generateBlenderScript = true;
+};
+
 struct SceneAnimationData
 {
     float duration = 0.0f;
@@ -348,6 +362,9 @@ struct SceneAnimationData
     float playbackSpeed = 1.0f;
     bool playing = false;
     bool loop = true;
+    bool hasLoopRange = false;
+    float loopStart = 0.0f;
+    float loopEnd = 0.0f;
     bool scrubbing = false;
     bool hasPlayed = false;
     size_t floatExtraDataControllerCount = 0;
@@ -514,6 +531,11 @@ struct SceneData
     uint64_t isolationVersion = 0;
     uint64_t version = 0;
 
+    static uint64_t nextVersion() {
+        static std::atomic<uint64_t> s_next{ 1 };
+        return s_next.fetch_add(1, std::memory_order_relaxed);
+    }
+
     void clear() {
         if (sharedVao != 0) { glDeleteVertexArrays(1, &sharedVao); sharedVao = 0; }
         if (sharedVbo != 0) { glDeleteBuffers(1, &sharedVbo); sharedVbo = 0; }
@@ -522,15 +544,22 @@ struct SceneData
             mesh.destroy();
         }
         meshes.clear();
+        meshes.shrink_to_fit();
         lights.clear();
+        lights.shrink_to_fit();
         textureEffects.clear();
         particleSystems.clear();
+        particleSystems.shrink_to_fit();
         transformNodes.clear();
+        transformNodes.shrink_to_fit();
         blockToTransformNode.clear();
+        blockToTransformNode.shrink_to_fit();
         nodeNameToBlockIndex.clear();
         animations.clear();
         rootNodes.clear();
+        rootNodes.shrink_to_fit();
         allBlocks.clear();
+        allBlocks.shrink_to_fit();
         selection.clear();
         clearIsolation();
         minBound = glm::vec3(1e9f);

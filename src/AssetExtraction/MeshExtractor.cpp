@@ -13,6 +13,7 @@
 #include "Blocks/Animation/NiPSParticleSystem.hpp"
 #include "Blocks/Animation/NiPSMeshParticleSystem.hpp"
 #include "Blocks/Animation/NiPSBoxEmitter.hpp"
+#include "Blocks/Animation/NiPSCylinderEmitter.hpp"
 #include "Blocks/Animation/NiPSSimulator.hpp"
 #include "Blocks/Animation/NiPSSimulatorForcesStep.hpp"
 #include "Blocks/Animation/NiPSGravityForce.hpp"
@@ -43,6 +44,7 @@
 #include "Blocks/Property/NiMaterialProperty.hpp"
 #include "Blocks/Property/NiAlphaProperty.hpp"
 #include "Blocks/Property/NiZBufferProperty.hpp"
+#include "Blocks/Property/NiSpecularProperty.hpp"
 #include "Blocks/NiDataStream.hpp"
 #include "Blocks/Data/NiStringExtraData.hpp"
 #include "Blocks/Data/NiTextKeyExtraData.hpp"
@@ -669,6 +671,11 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                 if (auto bem = dynamic_pointer_cast<NiPSBoxEmitter>(file.blocks[emIdx])) {
                     sps.boxSize = glm::vec3(bem->boxSize.x, bem->boxSize.y, bem->boxSize.z);
                 }
+                else if (auto cem = dynamic_pointer_cast<NiPSCylinderEmitter>(file.blocks[emIdx])) {
+                    float d = std::isfinite(cem->emitterRadius) ? (cem->emitterRadius * 2.0f) : 10.0f;
+                    float h = std::isfinite(cem->emitterHeight) ? cem->emitterHeight : 10.0f;
+                    sps.boxSize = glm::vec3(d, d, h);
+                }
                 break;
             }
         }
@@ -1179,7 +1186,7 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
     }
 }
 
-SceneData MeshExtractor::extractScene(NiFile& file) {
+SceneData MeshExtractor::extractScene(NiFile& file, bool uploadGpu) {
     SceneData scene;
     scene.blockToTransformNode.assign(file.blocks.size(), -1);
 
@@ -1242,6 +1249,12 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
                 entry.details = std::to_string(stripsData->numVertices) + " verts, " +
                                 std::to_string(stripsData->numTriangles) + " tris, " +
                                 std::to_string(stripsData->numStrips) + (stripsData->numStrips == 1 ? " strip" : " strips");
+            }
+            else if (auto cem = dynamic_pointer_cast<NiPSCylinderEmitter>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "emitterObj -> Block %d, radius: %.2f, height: %.2f",
+                         cem->emitterObject, cem->emitterRadius, cem->emitterHeight);
+                entry.details = buf;
             }
             else if (auto ps = dynamic_pointer_cast<NiPSParticleSystem>(block)) {
                 char buf[128];
@@ -1548,66 +1561,6 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
         scene.visibleMaxBound = scene.maxBound;
     }
 
-    // Build ONE shared scene VAO/VBO/EBO + deduplicate identical static world transforms across meshes
-    if (!scene.meshes.empty()) {
-        size_t totalVerts = 0;
-        size_t totalIndices = 0;
-        std::unordered_map<std::string, int> uniqueTransforms;
-        uniqueTransforms.reserve(scene.meshes.size());
-
-        for (auto& m : scene.meshes) {
-            totalVerts += m.vertices.size();
-            totalIndices += m.indices.size();
-
-            std::string matKey(reinterpret_cast<const char*>(m.modelMatCols), sizeof(float) * 16);
-            auto [it, inserted] = uniqueTransforms.emplace(std::move(matKey), static_cast<int>(uniqueTransforms.size()));
-            m.staticTransformId = it->second;
-        }
-
-        if (totalVerts > 0 && totalIndices > 0) {
-            std::vector<Vertex> mergedVerts;
-            std::vector<uint32_t> mergedIndices;
-            mergedVerts.reserve(totalVerts);
-            mergedIndices.reserve(totalIndices);
-
-            for (auto& m : scene.meshes) {
-                uint32_t baseVertex = static_cast<uint32_t>(mergedVerts.size());
-                m.sharedIndexByteOffset = mergedIndices.size() * sizeof(uint32_t);
-
-                mergedVerts.insert(mergedVerts.end(), m.vertices.begin(), m.vertices.end());
-                for (uint32_t idx : m.indices) {
-                    mergedIndices.push_back(baseVertex + idx);
-                }
-            }
-
-            glGenVertexArrays(1, &scene.sharedVao);
-            glGenBuffers(1, &scene.sharedVbo);
-            glGenBuffers(1, &scene.sharedEbo);
-
-            glBindVertexArray(scene.sharedVao);
-
-            glBindBuffer(GL_ARRAY_BUFFER, scene.sharedVbo);
-            glBufferData(GL_ARRAY_BUFFER, mergedVerts.size() * sizeof(Vertex), mergedVerts.data(), GL_STATIC_DRAW);
-
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, scene.sharedEbo);
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, mergedIndices.size() * sizeof(uint32_t), mergedIndices.data(), GL_STATIC_DRAW);
-
-            glEnableVertexAttribArray(0);
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, position));
-
-            glEnableVertexAttribArray(1);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, normal));
-
-            glEnableVertexAttribArray(2);
-            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, texCoords));
-
-            glEnableVertexAttribArray(3);
-            glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, color));
-
-            glBindVertexArray(0);
-        }
-    }
-
     // 6. Extract animation tracks (Text Keys, Controllers, Interpolators, Keyframes)
     {
         float minStart = 1e9f;
@@ -1617,10 +1570,40 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
             if (std::isfinite(e) && e >= 0.0f && e < 1e6f) maxStop = std::max(maxStop, e);
         };
 
+        // Build reverse map from property block index -> owning NiAVObject name so unnamed property
+        // controllers (e.g. UV Rotate / Alpha / Flipbook / Material Color) display the mesh/node name.
+        std::unordered_map<int, std::string> propertyOwnerName;
+        std::unordered_map<int, int> propertyOwnerCount;
+        for (const auto& blk : file.blocks) {
+            if (!blk) continue;
+            auto avObj = std::dynamic_pointer_cast<NiAvObject>(blk);
+            if (!avObj || avObj->name.empty()) continue;
+            for (uint32_t propIdxRaw : avObj->properties) {
+                int propIdx = static_cast<int>(propIdxRaw);
+                if (propIdx < 0) continue;
+                auto it = propertyOwnerName.find(propIdx);
+                if (it == propertyOwnerName.end()) {
+                    propertyOwnerName.emplace(propIdx, avObj->name);
+                    propertyOwnerCount[propIdx] = 1;
+                }
+                else if (it->second != avObj->name) {
+                    propertyOwnerCount[propIdx]++;
+                }
+            }
+        }
+
         auto resolveTargetName = [&](int targetIdx) -> std::string {
             if (targetIdx >= 0 && targetIdx < static_cast<int>(file.blocks.size()) && file.blocks[targetIdx]) {
                 if (auto objNet = dynamic_pointer_cast<NiObjectNet>(file.blocks[targetIdx])) {
                     if (!objNet->name.empty()) return objNet->name;
+                }
+                auto ownerIt = propertyOwnerName.find(targetIdx);
+                if (ownerIt != propertyOwnerName.end()) {
+                    int cnt = propertyOwnerCount[targetIdx];
+                    if (cnt > 1) {
+                        return ownerIt->second + " (+" + std::to_string(cnt - 1) + ")";
+                    }
+                    return ownerIt->second;
                 }
             }
             return (targetIdx >= 0) ? ("Block #" + std::to_string(targetIdx)) : "";
@@ -2208,8 +2191,193 @@ SceneData MeshExtractor::extractScene(NiFile& file) {
         }
     }
 
-    static uint64_t nextSceneVersion = 1;
-    scene.version = nextSceneVersion++;
+    // Record each billboard mesh's owning NiBillboardNode transformNodeIdx
+    for (auto& m : scene.meshes) {
+        if (!m.isBillboard || m.transformNodeIdx < 0) continue;
+        int cur = m.transformNodeIdx;
+        while (cur >= 0 && static_cast<size_t>(cur) < scene.transformNodes.size()) {
+            const auto& tn = scene.transformNodes[cur];
+            if (tn.blockIndex >= 0 && static_cast<size_t>(tn.blockIndex) < file.blocks.size() &&
+                std::dynamic_pointer_cast<NiBillboardNode>(file.blocks[tn.blockIndex])) {
+                m.billboardNodeIdx = cur;
+                break;
+            }
+            cur = tn.parentNodeIdx;
+        }
+    }
+
+    // Resolve inherited NiSpecularProperty (bit 0 = SPECULAR_ENABLE; default false in Gamebryo)
+    for (auto& m : scene.meshes) {
+        int cur = m.transformNodeIdx;
+        while (cur >= 0 && static_cast<size_t>(cur) < scene.transformNodes.size()) {
+            const auto& tn = scene.transformNodes[cur];
+            bool found = false;
+            if (tn.blockIndex >= 0 && static_cast<size_t>(tn.blockIndex) < file.blocks.size()) {
+                if (auto av = std::dynamic_pointer_cast<NiAvObject>(file.blocks[tn.blockIndex])) {
+                    for (uint32_t propIdx : av->properties) {
+                        if (propIdx < file.blocks.size() && file.blocks[propIdx]) {
+                            if (auto sp = std::dynamic_pointer_cast<NiSpecularProperty>(file.blocks[propIdx])) {
+                                m.hasSpecular = (sp->flags & 0x0001) != 0;
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (found) break;
+            cur = tn.parentNodeIdx;
+        }
+    }
+
+    if (uploadGpu) {
+        uploadSharedBuffers(scene);
+    }
+
+    scene.version = SceneData::nextVersion();
 
     return scene;
+}
+
+void MeshExtractor::uploadSharedBuffers(SceneData& scene) {
+    if (scene.meshes.empty() || scene.sharedVao != 0) return;
+
+    // Identify transform nodes affected by embedded Transform or Path animations (and propagate to descendants)
+    const size_t numTN = scene.transformNodes.size();
+    std::vector<uint8_t> nodeHasTransformAnim(numTN, 0);
+    if (numTN > 0) {
+        for (const auto& tr : scene.animations.tracks) {
+            if (tr.kind != AnimTrackKind::Transform && tr.kind != AnimTrackKind::Path) continue;
+            if (tr.targetBlockIndex >= 0 && static_cast<size_t>(tr.targetBlockIndex) < scene.blockToTransformNode.size()) {
+                int nIdx = scene.blockToTransformNode[tr.targetBlockIndex];
+                if (nIdx >= 0 && static_cast<size_t>(nIdx) < numTN) {
+                    nodeHasTransformAnim[nIdx] = 1;
+                }
+            }
+        }
+        for (size_t i = 0; i < numTN; ++i) {
+            int pIdx = scene.transformNodes[i].parentNodeIdx;
+            if (pIdx >= 0 && static_cast<size_t>(pIdx) < i && nodeHasTransformAnim[pIdx]) {
+                nodeHasTransformAnim[i] = 1;
+            }
+        }
+    }
+
+    size_t totalVerts = 0;
+    size_t totalIndices = 0;
+    // staticTransformId = 0 is reserved for static world-baked meshes so ALL static meshes sharing a texture
+    // collapse into a single glMultiDrawElements call!
+    std::unordered_map<std::string, int> uniqueTransforms;
+    uniqueTransforms.reserve(64);
+    int nextUniqueTfId = 1;
+
+    for (auto& m : scene.meshes) {
+        totalVerts += m.vertices.size();
+        totalIndices += m.indices.size();
+
+        const bool hasAnimTf = (m.transformNodeIdx >= 0 &&
+                                static_cast<size_t>(m.transformNodeIdx) < numTN &&
+                                nodeHasTransformAnim[m.transformNodeIdx] != 0);
+        if (!m.isBillboard && !m.skin && !hasAnimTf) {
+            m.bakedWorldInSharedVbo = true;
+            m.staticTransformId = 0;
+        }
+        else {
+            m.bakedWorldInSharedVbo = false;
+            std::string matKey(reinterpret_cast<const char*>(m.modelMatCols), sizeof(float) * 16);
+            auto [it, inserted] = uniqueTransforms.emplace(std::move(matKey), nextUniqueTfId);
+            if (inserted) ++nextUniqueTfId;
+            m.staticTransformId = it->second;
+        }
+    }
+
+    if (totalVerts > 0 && totalIndices > 0) {
+        std::vector<Vertex> mergedVerts;
+        std::vector<uint32_t> mergedIndices;
+        mergedVerts.resize(totalVerts);
+        mergedIndices.resize(totalIndices);
+
+        Vertex* dstV = mergedVerts.data();
+        uint32_t* dstI = mergedIndices.data();
+        size_t vCursor = 0;
+        size_t iCursor = 0;
+
+        for (auto& m : scene.meshes) {
+            const uint32_t baseVertex = static_cast<uint32_t>(vCursor);
+            m.sharedIndexByteOffset = iCursor * sizeof(uint32_t);
+
+            const size_t vc = m.vertices.size();
+            const Vertex* srcV = m.vertices.data();
+            if (m.bakedWorldInSharedVbo) {
+                const float* mc = m.modelMatCols;
+                const float* nc = m.normalMatCols;
+                const float m0 = mc[0], m1 = mc[1], m2 = mc[2];
+                const float m4 = mc[4], m5 = mc[5], m6 = mc[6];
+                const float m8 = mc[8], m9 = mc[9], m10 = mc[10];
+                const float m12 = mc[12], m13 = mc[13], m14 = mc[14];
+                const float n0 = nc[0], n1 = nc[1], n2 = nc[2];
+                const float n3 = nc[3], n4 = nc[4], n5 = nc[5];
+                const float n6 = nc[6], n7 = nc[7], n8 = nc[8];
+
+                for (size_t k = 0; k < vc; ++k) {
+                    const Vertex& sv = srcV[k];
+                    Vertex& dv = dstV[vCursor + k];
+                    dv.position.x = m0 * sv.position.x + m4 * sv.position.y + m8 * sv.position.z + m12;
+                    dv.position.y = m1 * sv.position.x + m5 * sv.position.y + m9 * sv.position.z + m13;
+                    dv.position.z = m2 * sv.position.x + m6 * sv.position.y + m10 * sv.position.z + m14;
+
+                    float nx = n0 * sv.normal.x + n3 * sv.normal.y + n6 * sv.normal.z;
+                    float ny = n1 * sv.normal.x + n4 * sv.normal.y + n7 * sv.normal.z;
+                    float nz = n2 * sv.normal.x + n5 * sv.normal.y + n8 * sv.normal.z;
+                    float lenSq = nx * nx + ny * ny + nz * nz;
+                    if (lenSq > 1e-12f) {
+                        float invLen = 1.0f / std::sqrt(lenSq);
+                        nx *= invLen; ny *= invLen; nz *= invLen;
+                    }
+                    dv.normal.x = nx;
+                    dv.normal.y = ny;
+                    dv.normal.z = nz;
+                    dv.texCoords = sv.texCoords;
+                    dv.color = sv.color;
+                }
+            }
+            else if (vc > 0) {
+                std::memcpy(dstV + vCursor, srcV, vc * sizeof(Vertex));
+            }
+            vCursor += vc;
+
+            const size_t ic = m.indices.size();
+            const uint32_t* srcI = m.indices.data();
+            for (size_t k = 0; k < ic; ++k) {
+                dstI[iCursor + k] = baseVertex + srcI[k];
+            }
+            iCursor += ic;
+        }
+
+        glGenVertexArrays(1, &scene.sharedVao);
+        glGenBuffers(1, &scene.sharedVbo);
+        glGenBuffers(1, &scene.sharedEbo);
+
+        glBindVertexArray(scene.sharedVao);
+
+        glBindBuffer(GL_ARRAY_BUFFER, scene.sharedVbo);
+        glBufferData(GL_ARRAY_BUFFER, mergedVerts.size() * sizeof(Vertex), mergedVerts.data(), GL_STATIC_DRAW);
+
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, scene.sharedEbo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, mergedIndices.size() * sizeof(uint32_t), mergedIndices.data(), GL_STATIC_DRAW);
+
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, position));
+
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, normal));
+
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, texCoords));
+
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, color));
+
+        glBindVertexArray(0);
+    }
 }

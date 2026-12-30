@@ -20,7 +20,8 @@ struct NiMaterialProperty;
 class MeshExtractor
 {
 public:
-    static SceneData extractScene(NiFile& file);
+    static SceneData extractScene(NiFile& file, bool uploadGpu = true);
+    static void uploadSharedBuffers(SceneData& scene);
 
 private:
     static glm::mat4 getLocalTransform(const NiAvObject& avObj);
