@@ -43,6 +43,22 @@ void ViewportView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
     ImGui::InvisibleButton("viewport_canvas", availSize,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
 
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("WAD_ANIM_ENTRY")) {
+            if (payload->DataSize == sizeof(int) && ctx.onOpenWadEntry) {
+                int recIdx = *static_cast<const int*>(payload->Data);
+                ctx.onOpenWadEntry(recIdx);
+            }
+        }
+        else if (const ImGuiPayload* payloadNif = ImGui::AcceptDragDropPayload("WAD_NIF_ENTRY")) {
+            if (payloadNif->DataSize == sizeof(int) && ctx.onOpenWadEntry) {
+                int recIdx = *static_cast<const int*>(payloadNif->Data);
+                ctx.onOpenWadEntry(recIdx);
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+
     bool isViewportHovered = ImGui::IsItemHovered();
     bool isViewportActive = ImGui::IsItemActive();
     bool allowKeyboardCam = isViewportHovered || isViewportActive ||
@@ -139,7 +155,7 @@ void ViewportView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                 ImU32 iconCol = IM_COL32(cr, cg, cb, 255);
                 ImU32 ringCol = isSel ? IM_COL32(255, 220, 60, 255) : IM_COL32(cr, cg, cb, 165);
 
-                if (light.type == SceneLightType::Directional) {
+                if (light.type == SceneLightType::Directional || light.type == SceneLightType::Spot) {
                     float dlen = glm::length(light.worldDirection);
                     if (dlen > 1e-4f) {
                         glm::vec3 dir = light.worldDirection / dlen;
@@ -175,7 +191,8 @@ void ViewportView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                     }
                     char buf[224];
                     snprintf(buf, sizeof(buf), "%s %s\nDimmer: %.2f  (%s)\nClick to inspect & toggle",
-                             (light.type == SceneLightType::Directional) ? "Directional" : "Point",
+                             (light.type == SceneLightType::Directional) ? "Directional"
+                             : ((light.type == SceneLightType::Spot) ? "Spot" : "Point"),
                              light.name.c_str(), light.dimmer, light.enabled ? "ON" : "OFF");
                     hoveredTip = buf;
                 }

@@ -129,6 +129,7 @@ set(HEADER_FILES
     "src/UI/Views/SceneHierarchyView.hpp"
     "src/UI/Views/ViewerControlsView.hpp"
     "src/UI/Views/ZoneExplorerView.hpp"
+    "src/UI/Views/WadExplorerView.hpp"
     "src/UI/Views/ViewportView.hpp"
     "src/UI/Views/TexturePreviewView.hpp"
 
@@ -140,6 +141,7 @@ set(HEADER_FILES
     "src/AssetExtraction/ZoneParser.hpp"
     "src/AssetExtraction/FileMapping.hpp"
     "src/AssetExtraction/Wad/Archive.hpp"
+    "src/AssetExtraction/Wad/WadReader.hpp"
     "src/AssetExtraction/Wad/FileEntry.hpp"
     "src/AssetExtraction/Wad/AssetData.hpp"
     "src/AssetExtraction/Wad/ByteReader.hpp"
@@ -165,6 +167,7 @@ set(SOURCE_FILES
     "src/UI/Views/SceneHierarchyView.cpp"
     "src/UI/Views/ViewerControlsView.cpp"
     "src/UI/Views/ZoneExplorerView.cpp"
+    "src/UI/Views/WadExplorerView.cpp"
     "src/UI/Views/ViewportView.cpp"
     "src/UI/Views/TexturePreviewView.cpp"
 
@@ -174,6 +177,7 @@ set(SOURCE_FILES
     "src/AssetExtraction/FbxExporter.cpp"
     "src/AssetExtraction/TextureManager.cpp"
     "src/AssetExtraction/ZoneParser.cpp"
+    "src/AssetExtraction/Wad/WadReader.cpp"
     "src/AssetExtraction/FileMapping.cpp"
 )
 

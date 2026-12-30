@@ -22,6 +22,8 @@
 #include "UI/ViewerUI.hpp"
 #include "UI/Theme.hpp"
 #include "AssetExtraction/ZoneParser.hpp"
+#include "AssetExtraction/Wad/WadReader.hpp"
+#include <mutex>
 
 #include <iostream>
 #include <fstream>
@@ -262,15 +264,79 @@ int main(int argc, char** argv) {
         return true;
     };
 
+    // Streaming, index-only WAD archive state (declared early so reloadTextures/HEX export can read from it)
+    WadReader wadReader;
+    ui.wadReader = &wadReader;
+    textureManager.setWadReader(&wadReader);
+
+    auto readCurrentNifBlockBytes = [&](const NifBlockEntry& block, std::vector<uint8_t>& outBytes, std::string& outErr) -> bool {
+        outBytes.clear();
+        if (currentFilePath.empty()) {
+            outErr = "Source NIF file is not available.";
+            return false;
+        }
+        const size_t sep = currentFilePath.find("::");
+        if (sep != std::string::npos) {
+            if (!wadReader.isOpen()) {
+                outErr = "Source WAD archive is no longer open.";
+                return false;
+            }
+            std::vector<uint8_t> full;
+            if (!wadReader.readEntryByPath(currentFilePath.substr(sep + 2), full, outErr)) {
+                return false;
+            }
+            if (block.fileOffset >= full.size()) {
+                outErr = "Block offset is past end of NIF entry.";
+                return false;
+            }
+            size_t len = std::min<size_t>(block.sizeBytes, full.size() - block.fileOffset);
+            outBytes.assign(full.begin() + static_cast<ptrdiff_t>(block.fileOffset),
+                            full.begin() + static_cast<ptrdiff_t>(block.fileOffset + len));
+            return true;
+        }
+        if (!fs::exists(currentFilePath)) {
+            outErr = "Source NIF file is not available.";
+            return false;
+        }
+        std::ifstream in(currentFilePath, std::ios::binary);
+        if (!in.is_open()) {
+            outErr = "Failed to open NIF file for reading.";
+            return false;
+        }
+        in.seekg(static_cast<std::streamoff>(block.fileOffset), std::ios::beg);
+        outBytes.resize(block.sizeBytes);
+        in.read(reinterpret_cast<char*>(outBytes.data()), static_cast<std::streamsize>(block.sizeBytes));
+        std::streamsize bytesRead = in.gcount();
+        outBytes.resize(static_cast<size_t>(std::max<std::streamsize>(0, bytesRead)));
+        return true;
+    };
+
     auto reloadTextures = [&]() {
-        if (currentFilePath.empty() || !fs::exists(currentFilePath)) return;
+        if (currentFilePath.empty()) return;
         try {
-            NiFile file(currentFilePath);
+            const size_t sep = currentFilePath.find("::");
+            std::shared_ptr<NiFile> filePtr;
+            std::string modelDir;
+            if (sep != std::string::npos) {
+                if (!wadReader.isOpen()) return;
+                std::vector<uint8_t> nifBytes;
+                std::string wadErr;
+                if (!wadReader.readEntryByPath(currentFilePath.substr(sep + 2), nifBytes, wadErr)) {
+                    std::cerr << "Failed to reload WAD NIF textures: " << wadErr << "\n";
+                    return;
+                }
+                filePtr = std::make_shared<NiFile>(nifBytes);
+                modelDir = fs::path(wadReader.getPath()).parent_path().string();
+            }
+            else {
+                if (!fs::exists(currentFilePath)) return;
+                filePtr = std::make_shared<NiFile>(currentFilePath);
+                modelDir = fs::path(currentFilePath).parent_path().string();
+            }
             textureManager.clear();
             textureManager.invalidateDirectoryIndex();
             textureManager.setAllowHashFallback(renderSettings.fallbackHashlessTextures);
-            std::string modelDir = fs::path(currentFilePath).parent_path().string();
-            textureManager.loadSceneTextures(file, sceneData, ui.getCustomTextureDir(), modelDir);
+            textureManager.loadSceneTextures(*filePtr, sceneData, ui.getCustomTextureDir(), modelDir);
             sceneData.version = SceneData::nextVersion();
         }
         catch (const std::exception& e) {
@@ -430,10 +496,6 @@ int main(int argc, char** argv) {
         }
     };
     ui.onExportBlockHex = [&](const NifBlockEntry& block) {
-        if (currentFilePath.empty() || !fs::exists(currentFilePath)) {
-            ui.setExportStatus(false, "Source NIF file is not available.");
-            return;
-        }
         if (block.sizeBytes == 0) {
             ui.setExportStatus(false, "Block has 0 bytes to export.");
             return;
@@ -443,16 +505,12 @@ int main(int argc, char** argv) {
         std::string outPath = FileDialogs::saveHex(defaultName);
         if (outPath.empty()) return;
 
-        std::ifstream in(currentFilePath, std::ios::binary);
-        if (!in.is_open()) {
-            ui.setExportStatus(false, "Failed to open NIF file for reading.");
+        std::vector<uint8_t> bytes;
+        std::string readErr;
+        if (!readCurrentNifBlockBytes(block, bytes, readErr)) {
+            ui.setExportStatus(false, readErr);
             return;
         }
-        in.seekg(static_cast<std::streamoff>(block.fileOffset), std::ios::beg);
-        std::vector<uint8_t> bytes(block.sizeBytes);
-        in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(block.sizeBytes));
-        std::streamsize bytesRead = in.gcount();
-        bytes.resize(static_cast<size_t>(std::max<std::streamsize>(0, bytesRead)));
 
         std::ofstream out(outPath, std::ios::out | std::ios::trunc);
         if (!out.is_open()) {
@@ -525,6 +583,142 @@ int main(int argc, char** argv) {
             ui.onLoadFile(nifPath);
         }
     };
+
+    // Async WAD index loader state (wadReader declared above)
+    struct AsyncWadState
+    {
+        std::atomic<bool> running{ false };
+        std::atomic<bool> done{ false };
+        std::atomic<bool> success{ false };
+        std::atomic<float> progress{ 0.0f };
+        std::atomic<bool> openPaletteOnFinish{ false };
+        std::mutex textMutex;
+        std::string statusText;
+        std::string error;
+        std::string wadPath;
+        std::thread worker;
+    } asyncWad;
+
+    auto startLoadWad = [&](const std::string& wadPath, bool openPaletteAfter) {
+        if (wadPath.empty()) return;
+        if (asyncWad.running.load()) {
+            ui.showToast("Already reading a WAD archive.", true);
+            return;
+        }
+        if (asyncWad.worker.joinable()) {
+            asyncWad.worker.join();
+        }
+        asyncWad.running.store(true);
+        asyncWad.done.store(false);
+        asyncWad.success.store(false);
+        asyncWad.progress.store(0.0f);
+        asyncWad.openPaletteOnFinish.store(openPaletteAfter);
+        asyncWad.wadPath = wadPath;
+        asyncWad.error.clear();
+        {
+            std::lock_guard<std::mutex> lock(asyncWad.textMutex);
+            asyncWad.statusText = "Opening " + fs::path(wadPath).filename().string() + "...";
+        }
+        ui.setExportProgress(true, 0.0f, "Reading " + fs::path(wadPath).filename().string() + "...");
+        ui.showToast("Reading WAD index: " + fs::path(wadPath).filename().string(), false, 2.5f);
+
+        asyncWad.worker = std::thread([&wadReader, &asyncWad, wadPath]() {
+            std::string err;
+            bool ok = wadReader.openIndex(
+                wadPath, err,
+                [&asyncWad](float p, const std::string& txt) {
+                    asyncWad.progress.store(p);
+                    std::lock_guard<std::mutex> lock(asyncWad.textMutex);
+                    asyncWad.statusText = txt;
+                });
+            if (!ok) {
+                asyncWad.error = err;
+            }
+            asyncWad.success.store(ok);
+            asyncWad.running.store(false);
+            asyncWad.done.store(true);
+        });
+    };
+
+    ui.onOpenWadDialog = [&]() {
+        std::string wadPath = FileDialogs::openFile(
+            "KIWAD Archive (*.wad)\0*.wad\0All Files (*.*)\0*.*\0",
+            "wad");
+        if (!wadPath.empty()) {
+            startLoadWad(wadPath, false);
+        }
+    };
+
+    ui.onOpenWadEntry = [&](int recordIndex) {
+        if (!wadReader.isOpen() || recordIndex < 0 ||
+            static_cast<size_t>(recordIndex) >= wadReader.getRecords().size()) {
+            return;
+        }
+        const WadRecord rec = wadReader.getRecords()[recordIndex];
+        std::vector<uint8_t> bytes;
+        std::string err;
+        if (!wadReader.readEntry(recordIndex, bytes, err)) {
+            ui.setExportStatus(false, err);
+            return;
+        }
+        std::string ext = fs::path(rec.filename).extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (ext == ".nif") {
+            try {
+                // Cancel any active async NIF load first
+                if (asyncLoad.worker.joinable()) {
+                    asyncLoad.worker.join();
+                }
+                asyncLoad.parsing.store(false);
+                asyncLoad.parsedReady.store(false);
+                asyncLoad.parseFailed.store(false);
+                asyncLoad.streamingTextures = false;
+                asyncLoad.activeFile.reset();
+
+                ui.loadedKfm = KfmFile{};
+                ui.activeKfmClipIndex = -1;
+                sceneData.clear();
+                textureManager.clear();
+
+                auto filePtr = std::make_shared<NiFile>(bytes);
+                SceneData newScene = MeshExtractor::extractScene(*filePtr, false);
+                MeshExtractor::uploadSharedBuffers(newScene);
+                sceneData = std::move(newScene);
+                sceneData.version = SceneData::nextVersion();
+                currentFilePath = wadReader.getPath() + "::" + rec.filename;
+                strncpy_s(ui.filePathBuffer, sizeof(ui.filePathBuffer), currentFilePath.c_str(), _TRUNCATE);
+
+                // Resolve textures from WAD parent dir (unpacked sibling WADs if present) or custom dir
+                asyncLoad.modelDir = fs::path(wadReader.getPath()).parent_path().string();
+                asyncLoad.customDir = ui.getCustomTextureDir();
+                asyncLoad.fileName = fs::path(rec.filename).filename().string();
+                asyncLoad.activeFile = std::move(filePtr);
+                asyncLoad.nextMeshIdx = 0;
+                asyncLoad.streamingTextures = !sceneData.meshes.empty();
+
+                camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound(), renderSettings.rotateZtoY);
+                if (!asyncLoad.streamingTextures) {
+                    asyncLoad.activeFile.reset();
+                    ui.setExportStatus(true, "Loaded from WAD: " + asyncLoad.fileName);
+                }
+                else {
+                    ui.setExportProgress(true, 0.45f, "Loading textures (0/" + std::to_string(sceneData.meshes.size()) + ")");
+                }
+            }
+            catch (const std::exception& e) {
+                ui.setExportStatus(false, std::string("WAD NIF load failed: ") + e.what());
+            }
+        }
+        else if (ext == ".kf" || ext == ".kfm") {
+            fs::path tmpPath = fs::temp_directory_path() / fs::path(rec.filename).filename();
+            std::ofstream out(tmpPath, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            out.close();
+            loadAnimFile(tmpPath.string());
+            ui.setExportStatus(true, "Loaded animation from WAD: " + fs::path(rec.filename).filename().string());
+        }
+    };
     ui.onLoadAnimDialog = [&]() {
         std::string animPath = FileDialogs::openFile(
             "Gamebryo Animation (*.kf;*.kfm)\0*.kf;*.kfm\0Keyframe (*.kf)\0*.kf\0KFM Manifest (*.kfm)\0*.kfm\0All Files (*.*)\0*.*\0",
@@ -535,11 +729,37 @@ int main(int argc, char** argv) {
         if (clipIdx < 0 || clipIdx >= static_cast<int>(ui.loadedKfm.animations.size())) return;
         const auto& anim = ui.loadedKfm.animations[clipIdx];
         std::string kfPath = KfmParser::resolveRelativePath(ui.loadedKfm.sourcePath, anim.kfPath);
+
+        // If the referenced .kf isn't on disk, extract it from the currently open WAD archive
+        if (!fs::exists(kfPath) && wadReader.isOpen()) {
+            std::string kfNameLower = fs::path(anim.kfPath).filename().string();
+            std::transform(kfNameLower.begin(), kfNameLower.end(), kfNameLower.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            int kfRec = wadReader.findByFilenameLower(kfNameLower);
+            if (kfRec >= 0) {
+                std::vector<uint8_t> kfBytes;
+                std::string wadErr;
+                if (wadReader.readEntry(kfRec, kfBytes, wadErr)) {
+                    fs::path tmpKf = fs::temp_directory_path() / fs::path(anim.kfPath).filename();
+                    std::ofstream out(tmpKf, std::ios::binary);
+                    out.write(reinterpret_cast<const char*>(kfBytes.data()), static_cast<std::streamsize>(kfBytes.size()));
+                    out.close();
+                    kfPath = tmpKf.string();
+                }
+                else {
+                    ui.setExportStatus(false, "WAD clip read failed: " + wadErr);
+                    return;
+                }
+            }
+        }
+
         std::string err;
         if (KfLoader::loadIntoScene(kfPath, sceneData, err)) {
             ui.activeKfmClipIndex = clipIdx;
+            ui.setExportStatus(true, "Loaded clip: " + (anim.sequenceName.empty() ? anim.kfPath : anim.sequenceName));
         }
         else {
+            ui.setExportStatus(false, "KF load error: " + err);
             std::cerr << "KF load error: " << err << "\n";
         }
     };
@@ -583,6 +803,9 @@ int main(int argc, char** argv) {
                         std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                         if (ext == ".nif") {
                             loadNifFile(pathStr);
+                        }
+                        else if (ext == ".wad") {
+                            startLoadWad(pathStr, true);
                         }
                         else if (ext == ".kf" || ext == ".kfm") {
                             loadAnimFile(pathStr);
@@ -687,6 +910,13 @@ int main(int argc, char** argv) {
                                                                 asyncLoad.customDir, asyncLoad.modelDir);
                     }
                 }
+                for (auto& ps : sceneData.particleSystems) {
+                    if (!ps.texturePath.empty() || ps.embeddedPixelDataIndex >= 0) {
+                        ps.textureId = textureManager.getOrCreateTexture(*asyncLoad.activeFile, ps.texturePath,
+                                                                         ps.embeddedPixelDataIndex,
+                                                                         asyncLoad.customDir, asyncLoad.modelDir);
+                    }
+                }
                 for (auto& tr : sceneData.animations.tracks) {
                     if (tr.kind != AnimTrackKind::Flipbook) continue;
                     tr.flipTextureIds.resize(tr.flipSourcePaths.size(), 0);
@@ -713,6 +943,34 @@ int main(int argc, char** argv) {
                 ui.setExportProgress(true, 0.45f + 0.55f * frac,
                                      "Loading textures (" + std::to_string(asyncLoad.nextMeshIdx) + "/" +
                                      std::to_string(totalMeshes) + ")");
+            }
+        }
+
+        // Poll async WAD index loading progress / completion
+        if (asyncWad.running.load()) {
+            std::string statusCopy;
+            {
+                std::lock_guard<std::mutex> lock(asyncWad.textMutex);
+                statusCopy = asyncWad.statusText;
+            }
+            ui.setExportProgress(true, asyncWad.progress.load(), statusCopy);
+        }
+        else if (asyncWad.done.exchange(false)) {
+            if (asyncWad.worker.joinable()) {
+                asyncWad.worker.join();
+            }
+            ui.setExportProgress(false, 0.0f, "");
+            if (asyncWad.success.load()) {
+                std::string wName = fs::path(asyncWad.wadPath).filename().string();
+                ui.setExportStatus(true, "Loaded " + wName + " (" +
+                                         std::to_string(wadReader.getSupportedFileCount()) + " supported / " +
+                                         std::to_string(wadReader.getTotalRecordCount()) + " total)");
+                if (asyncWad.openPaletteOnFinish.exchange(false)) {
+                    ui.openCommandPaletteWadMode();
+                }
+            }
+            else {
+                ui.setExportStatus(false, "WAD failed: " + asyncWad.error);
             }
         }
 
@@ -794,6 +1052,9 @@ int main(int argc, char** argv) {
     }
 
     // Cleanup
+    if (asyncWad.worker.joinable()) {
+        asyncWad.worker.join();
+    }
     animCapture.abort();
     if (asyncLoad.worker.joinable()) {
         asyncLoad.worker.join();

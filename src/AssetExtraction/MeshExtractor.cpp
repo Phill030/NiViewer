@@ -6,6 +6,8 @@
 #include "Blocks/NiAmbientLight.hpp"
 #include "Blocks/NiDirectionalLight.hpp"
 #include "Blocks/NiPointLight.hpp"
+#include "Blocks/NiSpotLight.hpp"
+#include "Blocks/NiCamera.hpp"
 #include "Blocks/NiTextureEffect.hpp"
 #include "Blocks/NiTriShape.hpp"
 #include "Blocks/NiTriStrips.hpp"
@@ -14,11 +16,13 @@
 #include "Blocks/Animation/NiPSMeshParticleSystem.hpp"
 #include "Blocks/Animation/NiPSBoxEmitter.hpp"
 #include "Blocks/Animation/NiPSCylinderEmitter.hpp"
+#include "Blocks/Animation/NiPSSphereEmitter.hpp"
 #include "Blocks/Animation/NiPSSimulator.hpp"
 #include "Blocks/Animation/NiPSSimulatorForcesStep.hpp"
 #include "Blocks/Animation/NiPSGravityForce.hpp"
 #include "Blocks/Animation/NiPSEmitterRadiusCtlr.hpp"
 #include "Blocks/Animation/NiPSEmitterSpeedCtlr.hpp"
+#include "Blocks/Animation/NiPSEmitterLifeSpanCtlr.hpp"
 #include "Blocks/Animation/NiSkinningMeshModifier.hpp"
 #include "Blocks/Animation/NiFloatExtraDataController.hpp"
 #include "Blocks/Animation/NiTransformController.hpp"
@@ -30,6 +34,10 @@
 #include "Blocks/Animation/NiLightDimmerController.hpp"
 #include "Blocks/Animation/NiVisController.hpp"
 #include "Blocks/Animation/NiPoint3Interpolator.hpp"
+#include "Blocks/Animation/NiLookAtInterpolator.hpp"
+#include "Blocks/Animation/NiPSResetOnLoopCtlr.hpp"
+#include "Blocks/Animation/NiColorData.hpp"
+#include "Blocks/Animation/NiPSysBlocks.hpp"
 #include "Blocks/Animation/NiTransformInterpolator.hpp"
 #include "Blocks/Animation/NiPathInterpolator.hpp"
 #include "Blocks/Animation/NiFloatInterpolator.hpp"
@@ -643,6 +651,54 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
     else if (dynamic_cast<NiPSMeshParticleSystem*>(obj)) {
         if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiPSMeshParticleSystem";
     }
+    else if (auto psys = dynamic_cast<NiParticleSystem*>(obj)) {
+        const bool isMeshPSys = dynamic_cast<NiMeshParticleSystem*>(obj) != nullptr;
+        if (nodeInfo.typeName.empty()) nodeInfo.typeName = isMeshPSys ? "NiMeshParticleSystem" : "NiParticleSystem";
+        SceneParticleSystem sps;
+        sps.name = psys->name.empty() ? ((isMeshPSys ? "NiMeshParticleSystem_" : "NiParticleSystem_") + std::to_string(blockIndex)) : psys->name;
+        sps.blockIndex = blockIndex;
+        sps.transformNodeIdx = myTransformNodeIdx;
+        sps.worldPosition = glm::vec3(currentTransform[3]);
+        sps.texturePath = texturePath;
+        sps.embeddedPixelDataIndex = embeddedPixelDataIndex;
+        sps.isAdditive = alphaProperty ? (alphaProperty->alphaBlend() && (alphaProperty->destBlend() == AlphaFunction::ONE || alphaProperty->srcBlend() == AlphaFunction::ONE)) : true;
+        if (psys->data >= 0 && psys->data < static_cast<int>(file.blocks.size()) && file.blocks[psys->data]) {
+            if (auto pd = dynamic_pointer_cast<NiPSysData>(file.blocks[psys->data])) {
+                sps.maxParticles = pd->numVertices > 0 ? pd->numVertices : 32u;
+                if (!pd->radii.empty() && std::isfinite(pd->radii[0]) && pd->radii[0] > 0.01f) {
+                    sps.initialSize = pd->radii[0] * 2.0f;
+                }
+            }
+        }
+        for (int modIdx : psys->modifiers) {
+            if (modIdx < 0 || modIdx >= static_cast<int>(file.blocks.size()) || !file.blocks[modIdx]) continue;
+            if (auto em = dynamic_pointer_cast<NiPSysEmitter>(file.blocks[modIdx])) {
+                if (std::isfinite(em->speed)) sps.speed = em->speed;
+                if (std::isfinite(em->speedVariation)) sps.speedVar = em->speedVariation;
+                if (std::isfinite(em->lifeSpan) && em->lifeSpan > 0.01f) sps.lifeSpan = em->lifeSpan;
+                if (std::isfinite(em->lifeSpanVariation)) sps.lifeSpanVar = em->lifeSpanVariation;
+                if (std::isfinite(em->initialRadius) && em->initialRadius > 0.01f) sps.initialSize = em->initialRadius * 2.0f;
+                if (std::isfinite(em->radiusVariation)) sps.sizeVar = em->radiusVariation * 2.0f;
+                sps.color = glm::vec4(em->initialColor.r, em->initialColor.g, em->initialColor.b, em->initialColor.a);
+                if (auto bem = dynamic_pointer_cast<NiPSysBoxEmitter>(file.blocks[modIdx])) {
+                    if (bem->width > 0.0f || bem->height > 0.0f || bem->depth > 0.0f) {
+                        sps.boxSize = glm::vec3(bem->width, bem->height, bem->depth);
+                    }
+                }
+            }
+            else if (auto grav = dynamic_pointer_cast<NiPSysGravityModifier>(file.blocks[modIdx])) {
+                if (grav->active) {
+                    glm::vec3 gDir(grav->gravityAxis.x, grav->gravityAxis.y, grav->gravityAxis.z);
+                    float gl = glm::length(gDir);
+                    if (gl > 1e-5f) sps.gravityDir = gDir / gl;
+                    sps.gravityStrength = std::isfinite(grav->strength) ? grav->strength : 0.0f;
+                }
+            }
+        }
+        if (!isHiddenByFlag) {
+            outScene.particleSystems.push_back(std::move(sps));
+        }
+    }
     else if (auto ps = dynamic_cast<NiPSParticleSystem*>(obj)) {
         if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiPSParticleSystem";
         SceneParticleSystem sps;
@@ -675,6 +731,10 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
                     float d = std::isfinite(cem->emitterRadius) ? (cem->emitterRadius * 2.0f) : 10.0f;
                     float h = std::isfinite(cem->emitterHeight) ? cem->emitterHeight : 10.0f;
                     sps.boxSize = glm::vec3(d, d, h);
+                }
+                else if (auto sem = dynamic_pointer_cast<NiPSSphereEmitter>(file.blocks[emIdx])) {
+                    float d = std::isfinite(sem->emitterRadius) ? (sem->emitterRadius * 2.0f) : 10.0f;
+                    sps.boxSize = glm::vec3(d, d, d);
                 }
                 break;
             }
@@ -1114,6 +1174,31 @@ void MeshExtractor::traverseNode(NiFile& file, NiAvObject* obj, int blockIndex, 
         light.affectedNodes = dirLight->affectedNodes;
         outScene.lights.push_back(std::move(light));
     }
+    else if (auto spotLight = dynamic_cast<NiSpotLight*>(obj)) {
+        if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiSpotLight";
+        SceneLight light;
+        light.type = SceneLightType::Spot;
+        light.name = spotLight->name.empty() ? ("NiSpotLight_" + std::to_string(blockIndex)) : spotLight->name;
+        light.blockIndex = blockIndex;
+        light.switchState = spotLight->switchState;
+        light.enabled = spotLight->switchState && !isHiddenByFlag;
+        light.worldPosition = glm::vec3(currentTransform[3]);
+        glm::vec3 fwd = glm::mat3(currentTransform) * glm::vec3(1.0f, 0.0f, 0.0f);
+        float fwdLen = glm::length(fwd);
+        light.worldDirection = (fwdLen > 1e-6f) ? (fwd / fwdLen) : glm::vec3(0.0f, 0.0f, -1.0f);
+        light.dimmer = spotLight->dimmer;
+        light.ambientColor = glm::vec3(spotLight->ambientColor.r, spotLight->ambientColor.g, spotLight->ambientColor.b);
+        light.diffuseColor = glm::vec3(spotLight->diffuseColor.r, spotLight->diffuseColor.g, spotLight->diffuseColor.b);
+        light.specularColor = glm::vec3(spotLight->specularColor.r, spotLight->specularColor.g, spotLight->specularColor.b);
+        light.constantAttenuation = spotLight->constantAttenuation;
+        light.linearAttenuation = spotLight->linearAttenuation;
+        light.quadraticAttenuation = spotLight->quadraticAttenuation;
+        light.outerSpotAngle = spotLight->outerSpotAngle;
+        light.innerSpotAngle = spotLight->innerSpotAngle;
+        light.spotExponent = spotLight->exponent;
+        light.affectedNodes = spotLight->affectedNodes;
+        outScene.lights.push_back(std::move(light));
+    }
     else if (auto ptLight = dynamic_cast<NiPointLight*>(obj)) {
         if (nodeInfo.typeName.empty()) nodeInfo.typeName = "NiPointLight";
         SceneLight light;
@@ -1256,6 +1341,67 @@ SceneData MeshExtractor::extractScene(NiFile& file, bool uploadGpu) {
                          cem->emitterObject, cem->emitterRadius, cem->emitterHeight);
                 entry.details = buf;
             }
+            else if (auto sem = dynamic_pointer_cast<NiPSSphereEmitter>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "emitterObj -> Block %d, radius: %.2f",
+                         sem->emitterObject, sem->emitterRadius);
+                entry.details = buf;
+            }
+            else if (auto psys = dynamic_pointer_cast<NiParticleSystem>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "data -> Block %d, %u modifier%s",
+                         psys->data, psys->numModifiers, psys->numModifiers == 1 ? "" : "s");
+                entry.details = buf;
+            }
+            else if (auto mpd = dynamic_pointer_cast<NiMeshPSysData>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%u particles (pool: %u, meshes -> Block %d)",
+                         mpd->numVertices, mpd->defaultPoolSize, mpd->particleMeshes);
+                entry.details = buf;
+            }
+            else if (auto pd = dynamic_pointer_cast<NiPSysData>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%u particles (%u active)", pd->numVertices, pd->numActive);
+                entry.details = buf;
+            }
+            else if (auto bem = dynamic_pointer_cast<NiPSysBoxEmitter>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "box (%.1f, %.1f, %.1f), speed %.1f, life %.2fs",
+                         bem->width, bem->height, bem->depth, bem->speed, bem->lifeSpan);
+                entry.details = buf;
+            }
+            else if (auto gf = dynamic_pointer_cast<NiPSysGrowFadeModifier>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "grow %.2fs (gen %u), fade %.2fs (gen %u)",
+                         gf->growTime, gf->growGeneration, gf->fadeTime, gf->fadeGeneration);
+                entry.details = buf;
+            }
+            else if (auto mu = dynamic_pointer_cast<NiPSysMeshUpdateModifier>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%u mesh ref%s", mu->numMeshes, mu->numMeshes == 1 ? "" : "s");
+                entry.details = buf;
+            }
+            else if (auto em = dynamic_pointer_cast<NiPSysMeshEmitter>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "speed: %.1f, life: %.2fs, %u mesh(es)",
+                         em->speed, em->lifeSpan, em->numEmitterMeshes);
+                entry.details = buf;
+            }
+            else if (auto grav = dynamic_pointer_cast<NiPSysGravityModifier>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "strength: %.1f, obj -> Block %d",
+                         grav->strength, grav->gravityObject);
+                entry.details = buf;
+            }
+            else if (auto cmod = dynamic_pointer_cast<NiPSysColorModifier>(block)) {
+                entry.details = "colorData -> Block " + std::to_string(cmod->data);
+            }
+            else if (auto spm = dynamic_pointer_cast<NiPSysSpawnModifier>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "spawn %u-%u (life: %.2fs)",
+                         spm->minNumToSpawn, spm->maxNumToSpawn, spm->lifeSpan);
+                entry.details = buf;
+            }
             else if (auto ps = dynamic_pointer_cast<NiPSParticleSystem>(block)) {
                 char buf[128];
                 snprintf(buf, sizeof(buf), "max particles: %u, emitters: %u, sim -> Block %d",
@@ -1321,6 +1467,12 @@ SceneData MeshExtractor::extractScene(NiFile& file, bool uploadGpu) {
                          sCtrl->emitterName.c_str(), sCtrl->target, sCtrl->interpolator.value);
                 entry.details = buf;
             }
+            else if (auto lsCtrl = dynamic_pointer_cast<NiPSEmitterLifeSpanCtlr>(block)) {
+                char buf[160];
+                snprintf(buf, sizeof(buf), "emitter: \"%s\", target -> Block %d, interp -> Block %d",
+                         lsCtrl->emitterName.c_str(), lsCtrl->target, lsCtrl->interpolator.value);
+                entry.details = buf;
+            }
             else if (auto fCtrl = dynamic_pointer_cast<NiFloatExtraDataController>(block)) {
                 char buf[160];
                 snprintf(buf, sizeof(buf), "extra: \"%s\", target -> Block %d, interp -> Block %d",
@@ -1382,6 +1534,35 @@ SceneData MeshExtractor::extractScene(NiFile& file, bool uploadGpu) {
                          ambLight->dimmer,
                          ambLight->ambientColor.r, ambLight->ambientColor.g, ambLight->ambientColor.b);
                 entry.details = buf;
+            }
+            else if (auto rol = dynamic_pointer_cast<NiPSResetOnLoopCtlr>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "target -> Block %d (%.2fs - %.2fs)",
+                         rol->target, rol->startTime, rol->stopTime);
+                entry.details = buf;
+            }
+            else if (auto cdata = dynamic_pointer_cast<NiColorData>(block)) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%u color key%s (interp=%u)",
+                         cdata->numKeys, cdata->numKeys == 1 ? "" : "s", cdata->interpolation);
+                entry.details = buf;
+            }
+            else if (auto cam = dynamic_pointer_cast<NiCamera>(block)) {
+                char buf[160];
+                snprintf(buf, sizeof(buf), "near: %.2f, far: %.2f, %s",
+                         cam->frustumNear, cam->frustumFar,
+                         cam->useOrthographicProjection ? "ortho" : "persp");
+                entry.details = buf;
+            }
+            else if (auto lookAt = dynamic_pointer_cast<NiLookAtInterpolator>(block)) {
+                char buf[160];
+                snprintf(buf, sizeof(buf), "lookAt -> Block %d, trans -> %d, roll -> %d, scale -> %d",
+                         lookAt->lookAt, lookAt->translateInterpolator,
+                         lookAt->rollInterpolator, lookAt->scaleInterpolator);
+                entry.details = buf;
+            }
+            else if (auto spotLight = dynamic_pointer_cast<NiSpotLight>(block)) {
+                entry.details = "Spot Light (outer=" + std::to_string(spotLight->outerSpotAngle) + " rad, exp=" + std::to_string(spotLight->exponent) + ")";
             }
             else if (auto ptLight = dynamic_pointer_cast<NiPointLight>(block)) {
                 char buf[160];
@@ -1454,6 +1635,43 @@ SceneData MeshExtractor::extractScene(NiFile& file, bool uploadGpu) {
             if (visitedObjects.find(avObj) == visitedObjects.end()) {
                 traverseNode(file, avObj, static_cast<int>(i), glm::mat4(1.0f), scene, nullptr, visitedObjects);
             }
+        }
+    }
+
+    // 4b. Resolve NiPSysMeshEmitter target meshes to position/size NiParticleSystem emitters accurately
+    for (auto& sps : scene.particleSystems) {
+        if (sps.blockIndex < 0 || sps.blockIndex >= static_cast<int>(file.blocks.size())) continue;
+        auto psys = dynamic_pointer_cast<NiParticleSystem>(file.blocks[sps.blockIndex]);
+        if (!psys) continue;
+        for (int modIdx : psys->modifiers) {
+            if (modIdx < 0 || modIdx >= static_cast<int>(file.blocks.size()) || !file.blocks[modIdx]) continue;
+            auto me = dynamic_pointer_cast<NiPSysMeshEmitter>(file.blocks[modIdx]);
+            if (!me || me->emitterMeshes.empty()) continue;
+            bool resolved = false;
+            for (int32_t meshBlkIdx : me->emitterMeshes) {
+                if (meshBlkIdx < 0 || meshBlkIdx >= static_cast<int>(file.blocks.size())) continue;
+                for (const auto& m : scene.meshes) {
+                    if (m.blockIndex == meshBlkIdx && m.hasValidBounds) {
+                        sps.worldPosition = 0.5f * (m.worldMin + m.worldMax);
+                        sps.boxSize = glm::max(m.worldMax - m.worldMin, glm::vec3(1.0f));
+                        if (m.transformNodeIdx >= 0) sps.transformNodeIdx = m.transformNodeIdx;
+                        resolved = true;
+                        break;
+                    }
+                }
+                if (resolved) break;
+                if (meshBlkIdx < static_cast<int>(scene.blockToTransformNode.size())) {
+                    int tnIdx = scene.blockToTransformNode[meshBlkIdx];
+                    if (tnIdx >= 0 && tnIdx < static_cast<int>(scene.transformNodes.size())) {
+                        const float* wc = scene.transformNodes[tnIdx].bindWorldCols;
+                        sps.worldPosition = glm::vec3(wc[12], wc[13], wc[14]);
+                        sps.transformNodeIdx = tnIdx;
+                        resolved = true;
+                        break;
+                    }
+                }
+            }
+            if (resolved) break;
         }
     }
 

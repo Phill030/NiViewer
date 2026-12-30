@@ -43,6 +43,7 @@ ViewerUI::ViewerUI() {
     auto blocks = std::make_unique<BlockListView>();
     auto animTimeline = std::make_unique<AnimationTimelineView>();
     auto zones = std::make_unique<ZoneExplorerView>();
+    auto wadView = std::make_unique<WadExplorerView>();
     auto textures = std::make_unique<TexturePreviewView>();
 
     m_viewportView = viewport.get();
@@ -51,10 +52,12 @@ ViewerUI::ViewerUI() {
     m_blockListView = blocks.get();
     m_animationTimelineView = animTimeline.get();
     m_zoneExplorerView = zones.get();
+    m_wadExplorerView = wadView.get();
     m_texturePreviewView = textures.get();
 
     // Zone Explorer starts closed until toggled or opened, keeping the initial IDE workspace crisp
     m_zoneExplorerView->setOpen(false);
+    m_wadExplorerView->setOpen(true);
 
     m_windows.push_back(std::move(viewport));
     m_windows.push_back(std::move(controls));
@@ -62,6 +65,7 @@ ViewerUI::ViewerUI() {
     m_windows.push_back(std::move(blocks));
     m_windows.push_back(std::move(animTimeline));
     m_windows.push_back(std::move(zones));
+    m_windows.push_back(std::move(wadView));
     m_windows.push_back(std::move(textures));
 }
 
@@ -80,9 +84,10 @@ void ViewerUI::buildDefaultDockLayout(ImGuiID dockspaceId) {
     // Center: 3D Viewport
     ImGui::DockBuilderDockWindow(m_viewportView->getTitle(), dockMain);
 
-    // Left: Node Tree / Scene Hierarchy (+ Zone Explorer tabbed)
-    ImGui::DockBuilderDockWindow(m_sceneHierarchyView->getTitle(), dockLeft);
+    // Left: Node Tree / Scene Hierarchy (+ WAD Archive & Zone Explorer tabbed)
+    ImGui::DockBuilderDockWindow(m_wadExplorerView->getTitle(), dockLeft);
     ImGui::DockBuilderDockWindow(m_zoneExplorerView->getTitle(), dockLeft);
+    ImGui::DockBuilderDockWindow(m_sceneHierarchyView->getTitle(), dockLeft);
 
     // Right: Settings / Viewer Controls (+ Textures tabbed)
     ImGui::DockBuilderDockWindow(m_viewerControlsView->getTitle(), dockRight);
@@ -107,6 +112,9 @@ void ViewerUI::renderMainMenuBar(GLFWwindow* window,
         if (ImGui::BeginMenu("File")) {
             if (ImGui::MenuItem(ICON_FA_FOLDER_OPEN " Open NIF File...")) {
                 if (onOpenNifDialog) onOpenNifDialog();
+            }
+            if (ImGui::MenuItem(ICON_FA_BOX_ARCHIVE " Open WAD Archive...")) {
+                if (onOpenWadDialog) onOpenWadDialog();
             }
             if (ImGui::MenuItem(ICON_FA_FILM " Load Animation (.kf/.kfm)...")) {
                 if (onLoadAnimDialog) onLoadAnimDialog();
@@ -436,17 +444,279 @@ void ViewerUI::renderStatusBar(const SceneData& sceneData, const std::string& cu
     ImGui::PopStyleColor();
 }
 
+void ViewerUI::openCommandPaletteWadMode() {
+    m_cmdPaletteOpen = true;
+    m_cmdPaletteWadMode = true;
+    m_cmdPaletteQuery[0] = '\0';
+    m_cmdPaletteSelected = 0;
+    m_cmdPaletteFocusInput = true;
+    m_wadPaletteExpanded.clear();
+}
+
 void ViewerUI::renderCommandPalette(ViewerContext& ctx) {
     ImGuiIO& io = ImGui::GetIO();
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
         m_cmdPaletteOpen = !m_cmdPaletteOpen;
         if (m_cmdPaletteOpen) {
+            m_cmdPaletteWadMode = false;
             m_cmdPaletteQuery[0] = '\0';
             m_cmdPaletteSelected = 0;
             m_cmdPaletteFocusInput = true;
         }
     }
     if (!m_cmdPaletteOpen) return;
+
+    // Special WAD Tree Mode (triggered automatically when dropping a .wad onto the window)
+    if (m_cmdPaletteWadMode && wadReader && wadReader->isOpen()) {
+        ImGuiViewport* vp = ImGui::GetMainViewport();
+        const float paletteW = std::min(620.0f, vp->WorkSize.x - 48.0f);
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + (vp->WorkSize.x - paletteW) * 0.5f,
+                                       vp->WorkPos.y + std::max(56.0f, vp->WorkSize.y * 0.12f)),
+                                ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(paletteW, 0.0f), ImGuiCond_Always);
+
+        ImGuiWindowFlags pFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+                                  ImGuiWindowFlags_AlwaysAutoResize;
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.10f, 0.11f, 0.15f, 0.98f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.32f, 0.58f, 0.92f, 0.85f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
+
+        bool closeWadPalette = false;
+        int openRecordIdx = -1;
+
+        if (ImGui::Begin("##CommandPaletteWad", nullptr, pFlags)) {
+            ImGui::TextColored(ImVec4(0.55f, 0.82f, 1.0f, 1.0f), ICON_FA_BOX_ARCHIVE "  %s",
+                               std::filesystem::path(wadReader->getPath()).filename().string().c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%zu supported files)", wadReader->getSupportedFileCount());
+
+            if (m_cmdPaletteFocusInput) {
+                ImGui::SetKeyboardFocusHere();
+                m_cmdPaletteFocusInput = false;
+            }
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.15f, 0.17f, 0.22f, 1.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 7.0f));
+            bool pressedEnter = ImGui::InputTextWithHint("##wadPaletteInput",
+                                                         ICON_FA_MAGNIFYING_GLASS "  Filter WAD files (.nif / .kf / .kfm)...",
+                                                         m_cmdPaletteQuery, sizeof(m_cmdPaletteQuery),
+                                                         ImGuiInputTextFlags_EnterReturnsTrue);
+            if (ImGui::IsItemEdited()) {
+                m_cmdPaletteSelected = 0;
+            }
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
+
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) closeWadPalette = true;
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                !ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+                closeWadPalette = true;
+            }
+
+            ImGui::Separator();
+
+            std::string qLower(m_cmdPaletteQuery);
+            std::transform(qLower.begin(), qLower.end(), qLower.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+            auto wadIcon = [](const std::string& p) -> std::pair<const char*, ImVec4> {
+                std::string ext = std::filesystem::path(p).extension().string();
+                std::transform(ext.begin(), ext.end(), ext.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (ext == ".nif") return { ICON_FA_CUBE, ImVec4(0.55f, 0.85f, 1.0f, 1.0f) };
+                if (ext == ".kf" || ext == ".kfm") return { ICON_FA_FILM, ImVec4(1.0f, 0.80f, 0.38f, 1.0f) };
+                return { ICON_FA_FILE, ImVec4(0.75f, 0.80f, 0.88f, 1.0f) };
+            };
+
+            struct WadPalRow {
+                bool isDir = false;
+                int depth = 0;
+                int recordIndex = -1;
+                int parentRow = -1;
+                size_t childCount = 0;
+                std::string label;
+                std::string fullPath;
+            };
+            std::vector<WadPalRow> rows;
+
+            if (qLower.empty()) {
+                std::function<void(const WadTreeNode&, int, int)> flatten = [&](const WadTreeNode& node, int depth, int parentRow) {
+                    int myRow = static_cast<int>(rows.size());
+                    WadPalRow r;
+                    r.isDir = node.isDir;
+                    r.depth = depth;
+                    r.recordIndex = node.recordIndex;
+                    r.parentRow = parentRow;
+                    r.childCount = node.children.size();
+                    r.label = node.name;
+                    r.fullPath = node.fullPath;
+                    rows.push_back(std::move(r));
+                    if (node.isDir && m_wadPaletteExpanded.count(node.fullPath) > 0) {
+                        for (const auto& ch : node.children) {
+                            flatten(ch, depth + 1, myRow);
+                        }
+                    }
+                };
+                const auto& root = wadReader->getSupportedTree();
+                for (const auto& ch : root.children) {
+                    flatten(ch, 0, -1);
+                }
+            }
+            else {
+                const auto& recs = wadReader->getRecords();
+                for (int i = 0; i < static_cast<int>(recs.size()) && rows.size() < 200; ++i) {
+                    if (!WadReader::isSupportedExtension(recs[i].filename)) continue;
+                    if (!cmdContainsCI(recs[i].filename, qLower)) continue;
+                    WadPalRow r;
+                    r.isDir = false;
+                    r.depth = 0;
+                    r.recordIndex = i;
+                    r.parentRow = -1;
+                    r.label = recs[i].filename;
+                    r.fullPath = recs[i].filename;
+                    rows.push_back(std::move(r));
+                }
+            }
+
+            if (rows.empty()) {
+                m_cmdPaletteSelected = 0;
+            }
+            else {
+                m_cmdPaletteSelected = std::clamp(m_cmdPaletteSelected, 0, static_cast<int>(rows.size()) - 1);
+            }
+
+            // Full arrow-key navigation across visible tree rows
+            const bool keyDown = ImGui::IsKeyPressed(ImGuiKey_DownArrow, true);
+            const bool keyUp = ImGui::IsKeyPressed(ImGuiKey_UpArrow, true);
+            const bool keyRight = ImGui::IsKeyPressed(ImGuiKey_RightArrow, false);
+            const bool keyLeft = ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false);
+            const bool keyEnter = pressedEnter || ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+            bool movedSelection = false;
+
+            if (!rows.empty()) {
+                if (keyDown) {
+                    m_cmdPaletteSelected = (m_cmdPaletteSelected + 1) % static_cast<int>(rows.size());
+                    movedSelection = true;
+                }
+                else if (keyUp) {
+                    m_cmdPaletteSelected = (m_cmdPaletteSelected - 1 + static_cast<int>(rows.size())) % static_cast<int>(rows.size());
+                    movedSelection = true;
+                }
+                else if (qLower.empty() && keyRight) {
+                    const auto& sel = rows[m_cmdPaletteSelected];
+                    if (sel.isDir) {
+                        if (m_wadPaletteExpanded.count(sel.fullPath) == 0) {
+                            m_wadPaletteExpanded.insert(sel.fullPath);
+                        }
+                        else if (m_cmdPaletteSelected + 1 < static_cast<int>(rows.size()) &&
+                                 rows[m_cmdPaletteSelected + 1].parentRow == m_cmdPaletteSelected) {
+                            m_cmdPaletteSelected++;
+                            movedSelection = true;
+                        }
+                    }
+                }
+                else if (qLower.empty() && keyLeft) {
+                    const auto& sel = rows[m_cmdPaletteSelected];
+                    if (sel.isDir && m_wadPaletteExpanded.count(sel.fullPath) > 0) {
+                        m_wadPaletteExpanded.erase(sel.fullPath);
+                    }
+                    else if (sel.parentRow >= 0) {
+                        m_cmdPaletteSelected = sel.parentRow;
+                        movedSelection = true;
+                    }
+                }
+                else if (keyEnter) {
+                    const auto& sel = rows[m_cmdPaletteSelected];
+                    if (sel.isDir) {
+                        if (m_wadPaletteExpanded.count(sel.fullPath) > 0) m_wadPaletteExpanded.erase(sel.fullPath);
+                        else m_wadPaletteExpanded.insert(sel.fullPath);
+                    }
+                    else if (sel.recordIndex >= 0) {
+                        openRecordIdx = sel.recordIndex;
+                    }
+                }
+            }
+
+            if (ImGui::BeginChild("##wadPaletteTree", ImVec2(0.0f, 340.0f), ImGuiChildFlags_None)) {
+                if (rows.empty()) {
+                    ImGui::TextDisabled(qLower.empty()
+                        ? "No supported .nif / .kf / .kfm files found in this WAD."
+                        : "No matching files.");
+                }
+                else {
+                    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+                        const auto& r = rows[i];
+                        const bool isSel = (i == m_cmdPaletteSelected);
+                        ImGui::PushID(i);
+                        char rowId[32];
+                        snprintf(rowId, sizeof(rowId), "##wp_%d", i);
+                        if (ImGui::Selectable(rowId, isSel, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0.0f, 22.0f))) {
+                            m_cmdPaletteSelected = i;
+                            if (r.isDir) {
+                                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || true) {
+                                    if (m_wadPaletteExpanded.count(r.fullPath) > 0) m_wadPaletteExpanded.erase(r.fullPath);
+                                    else m_wadPaletteExpanded.insert(r.fullPath);
+                                }
+                            }
+                            else if (r.recordIndex >= 0) {
+                                openRecordIdx = r.recordIndex;
+                            }
+                        }
+                        if (isSel && movedSelection) {
+                            ImGui::SetScrollHereY();
+                        }
+                        ImVec2 rMin = ImGui::GetItemRectMin();
+                        ImVec2 rMax = ImGui::GetItemRectMax();
+                        float textY = rMin.y + (rMax.y - rMin.y - ImGui::GetFontSize()) * 0.5f;
+                        float indentX = rMin.x + 8.0f + static_cast<float>(r.depth) * 16.0f;
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        if (r.isDir) {
+                            bool exp = m_wadPaletteExpanded.count(r.fullPath) > 0;
+                            char txt[320];
+                            snprintf(txt, sizeof(txt), "%s  %s  %s (%zu)",
+                                     exp ? ICON_FA_CARET_DOWN : ICON_FA_CARET_RIGHT,
+                                     exp ? ICON_FA_FOLDER_OPEN : ICON_FA_FOLDER,
+                                     r.label.c_str(), r.childCount);
+                            dl->AddText(ImVec2(indentX, textY), isSel ? IM_COL32(255, 255, 255, 255) : IM_COL32(220, 226, 236, 255), txt);
+                        }
+                        else {
+                            auto [ic, col] = wadIcon(r.fullPath);
+                            ImU32 cu = ImGui::ColorConvertFloat4ToU32(col);
+                            char txt[360];
+                            snprintf(txt, sizeof(txt), "%s  %s", ic, r.label.c_str());
+                            dl->AddText(ImVec2(indentX + 12.0f, textY), isSel ? IM_COL32(255, 255, 255, 255) : cu, txt);
+                        }
+                        ImGui::PopID();
+                    }
+                }
+            }
+            ImGui::EndChild();
+
+            ImGui::Separator();
+            ImGui::TextDisabled("Up/Down Move   Left/Right Fold   Enter Open   Esc Close   (Ctrl+P for commands)");
+        }
+        ImGui::End();
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
+
+        if (openRecordIdx >= 0) {
+            m_cmdPaletteOpen = false;
+            m_cmdPaletteWadMode = false;
+            if (m_wadExplorerView) {
+                m_wadExplorerView->setOpen(true);
+                m_wadExplorerView->focusRecord(openRecordIdx);
+            }
+            if (onOpenWadEntry) onOpenWadEntry(openRecordIdx);
+        }
+        else if (closeWadPalette) {
+            m_cmdPaletteOpen = false;
+            m_cmdPaletteWadMode = false;
+        }
+        return;
+    }
 
     struct CmdItem {
         std::string icon;
@@ -470,6 +740,7 @@ void ViewerUI::renderCommandPalette(ViewerContext& ctx) {
 
     // Core actions & toggles
     addCmd(ICON_FA_FOLDER_OPEN, "Open NIF File...", "File", [&]() { if (onOpenNifDialog) onOpenNifDialog(); });
+    addCmd(ICON_FA_BOX_ARCHIVE, "Open WAD Archive...", "File", [&]() { if (onOpenWadDialog) onOpenWadDialog(); });
     addCmd(ICON_FA_CROSSHAIRS, "Reset Camera", "F", [&]() { if (onResetCamera) onResetCamera(); });
     addCmd(ICON_FA_CUBE, "Camera View: Front", "Preset", [&]() { ctx.camera.setViewPreset(CameraViewPreset::Front); });
     addCmd(ICON_FA_CUBE, "Camera View: Back", "Preset", [&]() { ctx.camera.setViewPreset(CameraViewPreset::Back); });
@@ -901,6 +1172,9 @@ void ViewerUI::render(GLFWwindow* window,
         openTexturesFn,
         onExportBlockHex,
         onLoadAnimDialog,
+        onOpenWadDialog,
+        onOpenWadEntry,
+        wadReader,
         onSelectKfmClip,
         onClearExternalClip,
         jumpToNodeFn,
@@ -921,14 +1195,15 @@ void ViewerUI::render(GLFWwindow* window,
         }
     }
 
+    const bool hasPlayable = !sceneData.animations.empty() || !sceneData.particleSystems.empty();
     if (sceneData.animations.scrubbing) {
         sceneData.animations.hasPlayed = true;
     }
-    if (sceneData.animations.playing && !sceneData.animations.scrubbing && !sceneData.animations.empty()) {
+    if (sceneData.animations.playing && !sceneData.animations.scrubbing && hasPlayable) {
         auto& anim = sceneData.animations;
         anim.hasPlayed = true;
         float startT = anim.startTime;
-        float stopT = (anim.stopTime > anim.startTime) ? anim.stopTime : (startT + 1.0f);
+        float stopT = (anim.stopTime > anim.startTime) ? anim.stopTime : (startT + (sceneData.particleSystems.empty() ? 1.0f : 3.33f));
         if (anim.hasLoopRange && anim.loopEnd > anim.loopStart + 0.01f) {
             startT = std::clamp(anim.loopStart, anim.startTime, stopT);
             stopT = std::clamp(anim.loopEnd, startT + 0.01f, stopT);
@@ -969,17 +1244,17 @@ void ViewerUI::render(GLFWwindow* window,
         if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
             if (onReloadTextures) onReloadTextures();
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_Space, false) && !sceneData.animations.empty()) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false) && hasPlayable) {
             auto& anim = sceneData.animations;
             float startT = anim.startTime;
-            float stopT = (anim.stopTime > anim.startTime) ? anim.stopTime : (startT + 1.0f);
+            float stopT = (anim.stopTime > anim.startTime) ? anim.stopTime : (startT + (sceneData.particleSystems.empty() ? 1.0f : 3.33f));
             if (!anim.playing && anim.currentTime >= stopT) {
                 anim.currentTime = startT;
             }
             anim.playing = !anim.playing;
             if (anim.playing) anim.hasPlayed = true;
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_Home, false) && !sceneData.animations.empty()) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Home, false) && hasPlayable) {
             auto& anim = sceneData.animations;
             anim.currentTime = anim.startTime;
             anim.playing = false;

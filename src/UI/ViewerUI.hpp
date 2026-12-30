@@ -3,6 +3,7 @@
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <string>
+#include <unordered_set>
 #include <vector>
 #include <memory>
 #include <functional>
@@ -21,7 +22,9 @@
 #include "UI/Views/BlockListView.hpp"
 #include "UI/Views/AnimationTimelineView.hpp"
 #include "UI/Views/ZoneExplorerView.hpp"
+#include "UI/Views/WadExplorerView.hpp"
 #include "UI/Views/TexturePreviewView.hpp"
+#include "AssetExtraction/Wad/WadReader.hpp"
 
 class ViewerUI
 {
@@ -42,6 +45,9 @@ public:
     std::function<void(bool, int)> onCaptureAnim; // (isGif, fps)
     std::function<void(const NifBlockEntry&)> onExportBlockHex;
     std::function<void()> onLoadAnimDialog;
+    std::function<void()> onOpenWadDialog;
+    std::function<void(int)> onOpenWadEntry;
+    WadReader* wadReader = nullptr;
     std::function<void(int)> onSelectKfmClip;
     std::function<void()> onClearExternalClip;
     KfmFile loadedKfm;
@@ -58,6 +64,7 @@ public:
         ImFont* font = nullptr;
     };
     void setAvailableFonts(std::vector<FontChoice> fonts, int initialIndex = 0);
+    void openCommandPaletteWadMode();
 
     ViewerUI();
 
@@ -102,11 +109,13 @@ private:
     void renderCommandPalette(ViewerContext& ctx);
     void renderHelpWindow();
 
-    // Command Palette (Ctrl+P)
+    // Command Palette (Ctrl+P) — doubles as WAD file tree browser when a .wad is dropped
     bool m_cmdPaletteOpen = false;
+    bool m_cmdPaletteWadMode = false;
     bool m_cmdPaletteFocusInput = false;
     char m_cmdPaletteQuery[160] = "";
     int m_cmdPaletteSelected = 0;
+    std::unordered_set<std::string> m_wadPaletteExpanded;
 
     // Help & Reference window
     bool m_helpWindowOpen = false;
@@ -124,6 +133,7 @@ private:
     BlockListView* m_blockListView = nullptr;
     AnimationTimelineView* m_animationTimelineView = nullptr;
     ZoneExplorerView* m_zoneExplorerView = nullptr;
+    WadExplorerView* m_wadExplorerView = nullptr;
     TexturePreviewView* m_texturePreviewView = nullptr;
 
     std::vector<std::unique_ptr<IViewerWindow>> m_windows;

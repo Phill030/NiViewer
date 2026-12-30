@@ -404,7 +404,8 @@ enum class SceneLightType : uint8_t
 {
     Directional = 0,
     Point = 1,
-    Ambient = 2
+    Ambient = 2,
+    Spot = 3
 };
 
 struct SceneLight
@@ -423,6 +424,9 @@ struct SceneLight
     float constantAttenuation = 1.0f;
     float linearAttenuation = 0.0f;
     float quadraticAttenuation = 0.0f;
+    float outerSpotAngle = 0.0f;
+    float innerSpotAngle = 0.0f;
+    float spotExponent = 1.0f;
     std::vector<uint32_t> affectedNodes;
 };
 

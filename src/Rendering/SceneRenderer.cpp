@@ -730,6 +730,8 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
 
     const bool animActive = (scene.animations.hasPlayed || scene.animations.playing || scene.animations.scrubbing) &&
                             !scene.animations.empty();
+    const bool particlesActive = (scene.animations.hasPlayed || scene.animations.playing || scene.animations.scrubbing) &&
+                                 !scene.particleSystems.empty();
     const float animTime = scene.animations.currentTime;
 
     // Upload NIF scene lights (NiAmbientLight, NiDirectionalLight & NiPointLight)
@@ -810,7 +812,7 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
                 dirAmb[numDir] = light.ambientColor * dimmer;
                 ++numDir;
             }
-            else if (light.type == SceneLightType::Point) {
+            else if (light.type == SceneLightType::Point || light.type == SceneLightType::Spot) {
                 if (numPt >= RenderUniforms::MAX_POINT_LIGHTS) continue;
                 glm::vec3 p = settings.rotateZtoY ? glm::vec3(baseModel * glm::vec4(light.worldPosition, 1.0f)) : light.worldPosition;
                 ptPos[numPt] = p;
@@ -2378,7 +2380,7 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
     }
 
     // Pass 3: Deterministic particle system simulation & billboard rendering (only active during playback/scrub)
-    if (animActive && !scene.particleSystems.empty() && particleVao != 0) {
+    if (particlesActive && particleVao != 0) {
         glEnable(GL_BLEND);
         glDepthMask(GL_FALSE);
         glDisable(GL_CULL_FACE);
@@ -2407,7 +2409,11 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
 
             glUniform1i(uniforms.hasTexture, 1);
             glUniform1i(uniforms.isAdditive, ps.isAdditive ? 1 : 0);
-            glBlendFunc(ps.isAdditive ? GL_ONE : GL_SRC_ALPHA, ps.isAdditive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+            if (ps.isAdditive) {
+                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
+            } else {
+                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+            }
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, ps.textureId);
 
@@ -2451,7 +2457,12 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
                 };
                 glUniformMatrix4fv(uniforms.model, 1, GL_FALSE, m);
                 glUniformMatrix3fv(uniforms.normalMatrix, 1, GL_FALSE, n);
-                glUniform3f(uniforms.materialTint, ps.color.r * fade, ps.color.g * fade, ps.color.b * fade);
+                glUniform1f(uniforms.materialAlpha, ps.isAdditive ? 1.0f : fade);
+                if (ps.isAdditive) {
+                    glUniform3f(uniforms.materialTint, ps.color.r * fade, ps.color.g * fade, ps.color.b * fade);
+                } else {
+                    glUniform3f(uniforms.materialTint, ps.color.r, ps.color.g, ps.color.b);
+                }
                 glDrawArrays(GL_TRIANGLES, 0, 6);
             }
         }

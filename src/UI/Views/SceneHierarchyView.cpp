@@ -24,9 +24,10 @@ bool containsCaseInsensitive(std::string_view haystack, std::string_view needleL
 
 const char* getNodeTypeIcon(const std::string& typeName) {
     if (typeName == "NiMesh" || typeName == "NiTriShape" || typeName == "NiTriStrips") return ICON_FA_CUBE;
-    if (typeName == "NiPSParticleSystem" || typeName == "NiPSMeshParticleSystem") return ICON_FA_FIRE_FLAME_CURVED;
+    if (typeName == "NiPSParticleSystem" || typeName == "NiPSMeshParticleSystem" || typeName == "NiParticleSystem" || typeName == "NiMeshParticleSystem") return ICON_FA_FIRE_FLAME_CURVED;
     if (typeName == "NiDirectionalLight") return ICON_FA_SUN;
-    if (typeName == "NiPointLight") return ICON_FA_LIGHTBULB;
+    if (typeName == "NiPointLight" || typeName == "NiSpotLight") return ICON_FA_LIGHTBULB;
+    if (typeName == "NiCamera") return ICON_FA_VIDEO;
     if (typeName == "NiAmbientLight") return ICON_FA_CIRCLE_HALF_STROKE;
     if (typeName == "NiTextureEffect") return ICON_FA_WAND_MAGIC_SPARKLES;
     if (typeName == "NiBillboardNode") return ICON_FA_IMAGE;
@@ -52,9 +53,9 @@ bool findAncestorPath(const SceneNodeInfo& node, int targetBlockIndex, std::unor
 
 uint32_t getNodeTypeFilterBit(const SceneNodeInfo& node) {
     if (node.typeName == "NiMesh" || node.typeName == "NiTriShape" || node.typeName == "NiTriStrips") return 1u << 0;
-    if (node.typeName == "NiDirectionalLight" || node.typeName == "NiPointLight" || node.typeName == "NiAmbientLight") return 1u << 1;
+    if (node.typeName == "NiDirectionalLight" || node.typeName == "NiPointLight" || node.typeName == "NiSpotLight" || node.typeName == "NiAmbientLight") return 1u << 1;
     if (node.typeName == "NiBillboardNode") return 1u << 2;
-    if (node.typeName == "NiPSParticleSystem" || node.typeName == "NiPSMeshParticleSystem") return 1u << 3;
+    if (node.typeName == "NiPSParticleSystem" || node.typeName == "NiPSMeshParticleSystem" || node.typeName == "NiParticleSystem" || node.typeName == "NiMeshParticleSystem") return 1u << 3;
     return 0u;
 }
 
@@ -196,7 +197,7 @@ void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext
     else if (node.typeName == "NiMesh" || node.typeName == "NiTriShape" || node.typeName == "NiTriStrips") {
         textColor = ImVec4(0.82f, 0.95f, 1.0f, 1.0f);
     }
-    else if (node.typeName == "NiDirectionalLight" || node.typeName == "NiPointLight" || node.typeName == "NiAmbientLight") {
+    else if (node.typeName == "NiDirectionalLight" || node.typeName == "NiPointLight" || node.typeName == "NiSpotLight" || node.typeName == "NiAmbientLight") {
         textColor = ImVec4(1.0f, 0.90f, 0.45f, 1.0f);
     }
     else if (node.typeName == "NiTextureEffect") {

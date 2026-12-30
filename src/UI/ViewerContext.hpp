@@ -9,6 +9,9 @@
 #include "AssetExtraction/TextureManager.hpp"
 #include "AssetExtraction/KfmParser.hpp"
 
+class NiFile;
+class WadReader;
+
 struct GLFWwindow;
 
 // Bundles everything a window might need to render one frame. ViewerUI
@@ -39,6 +42,9 @@ struct ViewerContext
     std::function<void()>& onOpenTexturesWindow;
     std::function<void(const NifBlockEntry&)>& onExportBlockHex;
     std::function<void()>& onLoadAnimDialog;
+    std::function<void()>& onOpenWadDialog;
+    std::function<void(int)>& onOpenWadEntry;
+    WadReader* wadReader;
     std::function<void(int)>& onSelectKfmClip;
     std::function<void()>& onClearExternalClip;
     std::function<void(int)>& onJumpToNode;

@@ -1,4 +1,5 @@
 #include "TextureManager.hpp"
+#include "AssetExtraction/Wad/WadReader.hpp"
 #include "Core/NiFile.hpp"
 #include "Core/SceneTypes.hpp"
 #include "Blocks/Data/NiPixelData.hpp"
@@ -829,6 +830,52 @@ GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
     }
 
     std::string resolved = resolveTextureFile(texturePath, modelDirectory, customTextureDir);
+    if (resolved.empty() && m_wadReader && m_wadReader->isOpen()) {
+        int recIdx = m_wadReader->findTextureEntry(texturePath, allowHashFallback);
+        if (recIdx >= 0) {
+            std::vector<uint8_t> bytes;
+            std::string wadErr;
+            if (m_wadReader->readEntry(recIdx, bytes, wadErr) && !bytes.empty()) {
+                try {
+                    const std::string& entryName = m_wadReader->getRecords()[recIdx].filename;
+                    NiFile texNif(bytes);
+                    for (const auto& block : texNif.blocks) {
+                        GLuint texId = 0;
+                        int w = 0, h = 0;
+                        if (auto pxData = std::dynamic_pointer_cast<NiPixelData>(block)) {
+                            texId = uploadPixelDataToGL(*pxData);
+                            if (!pxData->mipMaps.empty()) {
+                                w = static_cast<int>(pxData->mipMaps[0].width);
+                                h = static_cast<int>(pxData->mipMaps[0].height);
+                            }
+                        }
+                        else if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(block)) {
+                            texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->bitsPerPixel, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData, maxAnisotropy);
+                            if (!pTex->mipMaps.empty()) {
+                                w = static_cast<int>(pTex->mipMaps[0].width);
+                                h = static_cast<int>(pTex->mipMaps[0].height);
+                            }
+                        }
+                        if (texId != 0) {
+                            textureCache[texturePath] = texId;
+                            LoadedTextureInfo info;
+                            info.texId = texId;
+                            info.name = fs::path(entryName).filename().string();
+                            info.sourcePath = "(WAD) " + entryName;
+                            info.width = w;
+                            info.height = h;
+                            loadedTextures.push_back(std::move(info));
+                            std::cout << "Loaded texture from WAD: " << entryName << " (ID: " << texId << ")\n";
+                            return texId;
+                        }
+                    }
+                }
+                catch (const std::exception& e) {
+                    std::cerr << "Failed to parse WAD texture " << texturePath << ": " << e.what() << "\n";
+                }
+            }
+        }
+    }
     if (resolved.empty()) {
         if (std::find(missingTextures.begin(), missingTextures.end(), texturePath) == missingTextures.end()) {
             missingTextures.push_back(texturePath);

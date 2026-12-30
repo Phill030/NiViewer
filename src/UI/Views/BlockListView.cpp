@@ -1,5 +1,6 @@
 #include "BlockListView.hpp"
 #include "UI/ViewerContext.hpp"
+#include "AssetExtraction/Wad/WadReader.hpp"
 #include <IconsFontAwesome6.h>
 #include <algorithm>
 #include <cctype>
@@ -24,21 +25,37 @@ bool containsCaseInsensitive(std::string_view haystack, std::string_view needleL
     return false;
 }
 
-std::string readBlockHexPreview(const std::string& filePath, const NifBlockEntry& block) {
+std::string readBlockHexPreview(const std::string& filePath, const WadReader* wadReader, const NifBlockEntry& block) {
     if (filePath.empty() || block.sizeBytes == 0) return "";
-    std::ifstream in(filePath, std::ios::binary);
-    if (!in.is_open()) return "";
-    in.seekg(static_cast<std::streamoff>(block.fileOffset), std::ios::beg);
-    std::vector<uint8_t> bytes(block.sizeBytes);
-    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(block.sizeBytes));
-    std::streamsize n = in.gcount();
-    if (n <= 0) return "";
+    std::vector<uint8_t> bytes;
+    const size_t sep = filePath.find("::");
+    if (sep != std::string::npos) {
+        if (!wadReader || !wadReader->isOpen()) return "";
+        std::string entryPath = filePath.substr(sep + 2);
+        std::vector<uint8_t> full;
+        std::string err;
+        if (!wadReader->readEntryByPath(entryPath, full, err)) return "";
+        if (block.fileOffset >= full.size()) return "";
+        size_t len = std::min<size_t>(block.sizeBytes, full.size() - block.fileOffset);
+        bytes.assign(full.begin() + static_cast<ptrdiff_t>(block.fileOffset),
+                     full.begin() + static_cast<ptrdiff_t>(block.fileOffset + len));
+    }
+    else {
+        std::ifstream in(filePath, std::ios::binary);
+        if (!in.is_open()) return "";
+        in.seekg(static_cast<std::streamoff>(block.fileOffset), std::ios::beg);
+        bytes.resize(block.sizeBytes);
+        in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(block.sizeBytes));
+        std::streamsize n = in.gcount();
+        if (n <= 0) return "";
+        bytes.resize(static_cast<size_t>(n));
+    }
 
     std::string out;
-    out.reserve(static_cast<size_t>(n) * 3);
+    out.reserve(bytes.size() * 3);
     char hex[4];
-    for (std::streamsize i = 0; i < n; ++i) {
-        snprintf(hex, sizeof(hex), "%02X", bytes[static_cast<size_t>(i)]);
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        snprintf(hex, sizeof(hex), "%02X", bytes[i]);
         if (i > 0) out.push_back((i % 16 == 0) ? '\n' : ' ');
         out.append(hex);
     }
@@ -250,9 +267,7 @@ void BlockListView::focusBlock(int blockIndex) {
 
 void BlockListView::renderTable(ViewerContext& ctx) {
     const SceneData& sceneData = ctx.sceneData;
-    const bool hasSel = (m_selectedBlockIndex >= 0 && m_selectedBlockIndex < static_cast<int>(sceneData.allBlocks.size()));
-    float inspectorReserve = hasSel ? 86.0f : 0.0f;
-    float tableHeight = std::max(80.0f, ImGui::GetContentRegionAvail().y - inspectorReserve);
+    float tableHeight = std::max(80.0f, ImGui::GetContentRegionAvail().y);
 
     if (ImGui::BeginTable("BlockTable", 6,
                           ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
@@ -313,7 +328,7 @@ void BlockListView::renderTable(ViewerContext& ctx) {
                         if (ctx.onExportBlockHex) ctx.onExportBlockHex(block);
                     }
                     if (ImGui::MenuItem(ICON_FA_COPY " Copy HEX Bytes", nullptr, false, block.sizeBytes > 0)) {
-                        std::string hexStr = readBlockHexPreview(ctx.currentFilePath, block);
+                        std::string hexStr = readBlockHexPreview(ctx.currentFilePath, ctx.wadReader, block);
                         if (!hexStr.empty()) ImGui::SetClipboardText(hexStr.c_str());
                     }
                     ImGui::Separator();
@@ -381,50 +396,6 @@ void BlockListView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                             m_filteredIndices.size(), sceneData.allBlocks.size());
 
         renderTable(ctx);
-
-        // Polished Inspector Card for the selected block
-        if (m_selectedBlockIndex >= 0 && m_selectedBlockIndex < static_cast<int>(sceneData.allBlocks.size())) {
-            const auto& sel = sceneData.allBlocks[m_selectedBlockIndex];
-            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.13f, 0.17f, 1.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 5.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 7.0f));
-            if (ImGui::BeginChild("##BlockInspectorCard", ImVec2(0.0f, 78.0f), ImGuiChildFlags_Borders)) {
-                ImGui::TextColored(sel.isImplemented ? ImVec4(0.45f, 0.80f, 1.0f, 1.0f) : ImVec4(1.0f, 0.72f, 0.25f, 1.0f),
-                                   "%s #%d  %s", sel.isImplemented ? ICON_FA_CUBE : ICON_FA_TRIANGLE_EXCLAMATION,
-                                   sel.index, sel.typeName.c_str());
-                ImGui::SameLine(0.0f, 12.0f);
-                ImGui::TextDisabled("Offset 0x%llX  |  %u bytes",
-                                    static_cast<unsigned long long>(sel.fileOffset), sel.sizeBytes);
-
-                float rightBtnsX = ImGui::GetWindowWidth() - 252.0f;
-                if (rightBtnsX > ImGui::GetCursorPosX() + 12.0f) {
-                    ImGui::SameLine(rightBtnsX);
-                    if (ImGui::SmallButton(ICON_FA_SITEMAP " In Tree")) {
-                        if (ctx.onJumpToNode) ctx.onJumpToNode(sel.index);
-                    }
-                    ImGui::SameLine(0.0f, 4.0f);
-                    if (ImGui::SmallButton(ICON_FA_COPY " Offset")) {
-                        char offBuf[32];
-                        snprintf(offBuf, sizeof(offBuf), "0x%llX", static_cast<unsigned long long>(sel.fileOffset));
-                        ImGui::SetClipboardText(offBuf);
-                    }
-                    ImGui::SameLine(0.0f, 4.0f);
-                    if (ImGui::SmallButton(ICON_FA_FILE_EXPORT " HEX")) {
-                        if (ctx.onExportBlockHex) ctx.onExportBlockHex(sel);
-                    }
-                }
-
-                if (!sel.name.empty()) {
-                    ImGui::Text("Name: %s", sel.name.c_str());
-                }
-                if (!sel.details.empty()) {
-                    ImGui::TextDisabled("%s", sel.details.c_str());
-                }
-            }
-            ImGui::EndChild();
-            ImGui::PopStyleVar(2);
-            ImGui::PopStyleColor();
-        }
     }
     ImGui::End();
 }

@@ -291,7 +291,7 @@ void AnimationTimelineView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
     };
 
     // Keyboard shortcuts when Animation tab is focused and not typing
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !io.WantTextInput && !anim.empty()) {
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !io.WantTextInput && (!anim.empty() || !ctx.sceneData.particleSystems.empty())) {
         if (ImGui::IsKeyPressed(ImGuiKey_Space)) {
             if (!m_playing && m_currentTime >= stopT) {
                 m_currentTime = startT;

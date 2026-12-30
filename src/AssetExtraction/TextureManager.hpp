@@ -6,6 +6,7 @@
 #include <vector>
 
 class NiFile;
+class WadReader;
 struct NiPixelData;
 struct SceneData;
 
@@ -50,6 +51,7 @@ public:
 
     void setAllowHashFallback(bool allow) { allowHashFallback = allow; }
     bool getAllowHashFallback() const { return allowHashFallback; }
+    void setWadReader(const WadReader* reader) { m_wadReader = reader; }
 
     size_t getLoadedTextureCount() const { return loadedTextures.size(); }
     size_t getMissingTextureCount() const { return missingTextures.size(); }
@@ -68,6 +70,7 @@ private:
     std::vector<std::string> missingTextures;
 
     // Cached directory filename index for O(1) texture path resolution
+    const WadReader* m_wadReader = nullptr;
     bool allowHashFallback = false;
     bool dirIndexBuilt = false;
     std::string indexedModelDir;
