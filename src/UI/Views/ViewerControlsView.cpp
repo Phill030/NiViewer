@@ -102,10 +102,56 @@ void ViewerControlsView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
             }
 
             if (missingCount > 0) {
-                if (ImGui::TreeNode("Missing Texture List")) {
-                    for (const auto& missing : ctx.textureManager.getMissingTextures()) {
-                        ImGui::TextWrapped(ICON_FA_CIRCLE_DOT " %s", missing.c_str());
+                char hdr[64];
+                snprintf(hdr, sizeof(hdr), ICON_FA_TRIANGLE_EXCLAMATION " Missing Textures (%zu)##missTexHdr", missingCount);
+                if (ImGui::TreeNode(hdr)) {
+                    const float maxH = std::min(190.0f, static_cast<float>(missingCount) * 24.0f + 10.0f);
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.08f, 0.09f, 0.65f));
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.65f, 0.28f, 0.24f, 0.45f));
+                    if (ImGui::BeginChild("##MissingTexList", ImVec2(-FLT_MIN, maxH), ImGuiChildFlags_Borders)) {
+                        if (ImGui::BeginTable("##MissingTexTbl", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+                            ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
+                            ImGui::TableSetupColumn("Copy", ImGuiTableColumnFlags_WidthFixed, 24.0f);
+                            int mIdx = 0;
+                            for (const auto& missing : ctx.textureManager.getMissingTextures()) {
+                                ImGui::PushID(mIdx++);
+                                size_t slash = missing.find_last_of("/\\");
+                                const std::string base = (slash == std::string::npos) ? missing : missing.substr(slash + 1);
+
+                                ImGui::TableNextRow();
+                                ImGui::TableSetColumnIndex(0);
+                                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.56f, 0.48f, 1.0f));
+                                ImGui::TextUnformatted(ICON_FA_IMAGE);
+                                ImGui::PopStyleColor();
+                                ImGui::SameLine(0.0f, 6.0f);
+                                const float availW = ImGui::GetContentRegionAvail().x;
+                                std::string display = base;
+                                if (ImGui::CalcTextSize(display.c_str()).x > availW && availW > 18.0f) {
+                                    const float ellW = ImGui::CalcTextSize("...").x;
+                                    while (!display.empty() && ImGui::CalcTextSize(display.c_str()).x + ellW > availW) {
+                                        display.pop_back();
+                                    }
+                                    display += "...";
+                                }
+                                ImGui::TextUnformatted(display.c_str());
+                                if (ImGui::IsItemHovered()) {
+                                    ImGui::SetTooltip("%s", missing.c_str());
+                                }
+
+                                ImGui::TableSetColumnIndex(1);
+                                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+                                if (ImGui::SmallButton(ICON_FA_COPY "##copyMiss")) {
+                                    ImGui::SetClipboardText(missing.c_str());
+                                }
+                                ImGui::PopStyleColor();
+                                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copy path");
+                                ImGui::PopID();
+                            }
+                            ImGui::EndTable();
+                        }
                     }
+                    ImGui::EndChild();
+                    ImGui::PopStyleColor(2);
                     ImGui::TreePop();
                 }
             }

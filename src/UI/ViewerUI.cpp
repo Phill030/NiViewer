@@ -1,4 +1,5 @@
 #include "ViewerUI.hpp"
+#include "UI/WadFileVisuals.hpp"
 #include <IconsFontAwesome6.h>
 #include <imgui_internal.h>
 #include <algorithm>
@@ -523,12 +524,7 @@ void ViewerUI::renderCommandPalette(ViewerContext& ctx) {
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
             auto wadIcon = [](const std::string& p) -> std::pair<const char*, ImVec4> {
-                std::string ext = std::filesystem::path(p).extension().string();
-                std::transform(ext.begin(), ext.end(), ext.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (ext == ".nif") return { ICON_FA_CUBE, ImVec4(0.55f, 0.85f, 1.0f, 1.0f) };
-                if (ext == ".kf" || ext == ".kfm") return { ICON_FA_FILM, ImVec4(1.0f, 0.80f, 0.38f, 1.0f) };
-                return { ICON_FA_FILE, ImVec4(0.75f, 0.80f, 0.88f, 1.0f) };
+                return WadFileVisuals::getIconAndColor(p);
             };
 
             struct WadPalRow {
@@ -795,6 +791,9 @@ void ViewerUI::renderCommandPalette(ViewerContext& ctx) {
         addCmd(ICON_FA_FILE_EXPORT, "Export Selected...", "Export", [&]() { if (onExportSelectedFbx) onExportSelectedFbx(); });
     }
     addCmd(ICON_FA_FILE_EXPORT, "Export All Textures...", "Export", [&]() { if (onExportAllTexturesPng) onExportAllTexturesPng(); });
+    if (wadReader && wadReader->isOpen()) {
+        addCmd(ICON_FA_FILE_EXPORT, "Extract Whole WAD Archive...", "WAD", [&]() { if (onExtractAllWad) onExtractAllWad(); });
+    }
 
     addCmd(ICON_FA_TABLE_COLUMNS, "Reset Panel Layout", "Window", [&]() {
         layoutNeedsReset = true;
@@ -1084,6 +1083,12 @@ void ViewerUI::renderHelpWindow() {
                 ImGui::TextDisabled("License:");
                 ImGui::SameLine();
                 ImGui::Text("CC BY-NC-SA 4.0");
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+                ImGui::SetWindowFontScale(0.82f);
+                ImGui::TextDisabled("Developed with assistance from Gemini Carbon & Helium.");
+                ImGui::SetWindowFontScale(1.0f);
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
@@ -1174,6 +1179,8 @@ void ViewerUI::render(GLFWwindow* window,
         onLoadAnimDialog,
         onOpenWadDialog,
         onOpenWadEntry,
+        onExtractWadEntry,
+        onExtractAllWad,
         wadReader,
         onSelectKfmClip,
         onClearExternalClip,

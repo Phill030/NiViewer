@@ -290,25 +290,9 @@ void AnimationTimelineView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
         anim.hasPlayed = true;
     };
 
-    // Keyboard shortcuts when Animation tab is focused and not typing
+    // Keyboard shortcuts when Animation tab is focused and not typing (Space/Home handled globally in ViewerUI)
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !io.WantTextInput && (!anim.empty() || !ctx.sceneData.particleSystems.empty())) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Space)) {
-            if (!m_playing && m_currentTime >= stopT) {
-                m_currentTime = startT;
-                anim.currentTime = startT;
-            }
-            m_playing = !m_playing;
-            anim.playing = m_playing;
-            if (m_playing) anim.hasPlayed = true;
-        }
-        else if (ImGui::IsKeyPressed(ImGuiKey_Home)) {
-            m_currentTime = startT;
-            anim.currentTime = startT;
-            m_playing = false;
-            anim.playing = false;
-            anim.hasPlayed = false;
-        }
-        else if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
             stepToKey(-1);
         }
         else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {

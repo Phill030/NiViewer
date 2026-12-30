@@ -1,5 +1,6 @@
 #include "UI/Views/WadExplorerView.hpp"
 #include "UI/ViewerContext.hpp"
+#include "UI/WadFileVisuals.hpp"
 #include "AssetExtraction/Wad/WadReader.hpp"
 #include <IconsFontAwesome6.h>
 #include <algorithm>
@@ -19,12 +20,7 @@ std::string toLowerAscii(std::string s) {
 }
 
 std::pair<const char*, ImVec4> getFileIconAndColor(const std::string& path) {
-    std::string ext = toLowerAscii(fs::path(path).extension().string());
-    if (ext == ".nif") return { ICON_FA_CUBE, ImVec4(0.55f, 0.85f, 1.0f, 1.0f) };
-    if (ext == ".kf" || ext == ".kfm") return { ICON_FA_FILM, ImVec4(1.0f, 0.80f, 0.38f, 1.0f) };
-    if (ext == ".dds" || ext == ".tga" || ext == ".png" || ext == ".bmp") return { ICON_FA_IMAGE, ImVec4(0.52f, 0.90f, 0.62f, 1.0f) };
-    if (ext == ".xml") return { ICON_FA_FILE_CODE, ImVec4(0.80f, 0.65f, 1.0f, 1.0f) };
-    return { ICON_FA_FILE, ImVec4(0.62f, 0.65f, 0.72f, 0.85f) };
+    return WadFileVisuals::getIconAndColor(path);
 }
 
 bool findRecordAncestors(const WadTreeNode& node, int targetIdx, std::unordered_set<std::string>& outDirs) {
@@ -91,9 +87,15 @@ void WadExplorerView::renderTreeNode(const WadTreeNode& node, ViewerContext& ctx
             ImGui::Text("%s %s", icon, node.name.c_str());
             ImGui::EndDragDropSource();
         }
-        if (isAnim && ImGui::BeginPopupContextItem("WadAnimCtx")) {
-            if (ImGui::MenuItem(ICON_FA_FILM " Load into Current Model")) {
+        if (ImGui::BeginPopupContextItem("WadFileCtx")) {
+            if (isAnim && ImGui::MenuItem(ICON_FA_FILM " Load into Current Model")) {
                 if (ctx.onOpenWadEntry) ctx.onOpenWadEntry(node.recordIndex);
+            }
+            if (ext == ".nif" && ImGui::MenuItem(ICON_FA_CUBE " Open Model")) {
+                if (ctx.onOpenWadEntry) ctx.onOpenWadEntry(node.recordIndex);
+            }
+            if (ImGui::MenuItem(ICON_FA_DOWNLOAD " Extract File...")) {
+                if (ctx.onExtractWadEntry) ctx.onExtractWadEntry(node.recordIndex);
             }
             if (ImGui::MenuItem(ICON_FA_COPY " Copy Path")) {
                 ImGui::SetClipboardText(node.fullPath.c_str());
@@ -131,6 +133,11 @@ void WadExplorerView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
         return;
     }
 
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_FA_FILE_EXPORT " Extract All...")) {
+        if (ctx.onExtractAllWad) ctx.onExtractAllWad();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Extract all files in this WAD archive to a folder");
     ImGui::SameLine();
     if (ImGui::SmallButton(m_supportedOnly ? "Supported Only" : "All Files")) {
         m_supportedOnly = !m_supportedOnly;
@@ -194,9 +201,15 @@ void WadExplorerView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                     ImGui::Text("%s %s", icon, rec.filename.c_str());
                     ImGui::EndDragDropSource();
                 }
-                if (isAnim && ImGui::BeginPopupContextItem("WadSearchAnimCtx")) {
-                    if (ImGui::MenuItem(ICON_FA_FILM " Load into Current Model")) {
+                if (ImGui::BeginPopupContextItem("WadSearchFileCtx")) {
+                    if (isAnim && ImGui::MenuItem(ICON_FA_FILM " Load into Current Model")) {
                         if (ctx.onOpenWadEntry) ctx.onOpenWadEntry(i);
+                    }
+                    if (ext == ".nif" && ImGui::MenuItem(ICON_FA_CUBE " Open Model")) {
+                        if (ctx.onOpenWadEntry) ctx.onOpenWadEntry(i);
+                    }
+                    if (ImGui::MenuItem(ICON_FA_DOWNLOAD " Extract File...")) {
+                        if (ctx.onExtractWadEntry) ctx.onExtractWadEntry(i);
                     }
                     if (ImGui::MenuItem(ICON_FA_COPY " Copy Path")) {
                         ImGui::SetClipboardText(rec.filename.c_str());

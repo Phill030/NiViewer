@@ -44,6 +44,8 @@ struct ViewerContext
     std::function<void()>& onLoadAnimDialog;
     std::function<void()>& onOpenWadDialog;
     std::function<void(int)>& onOpenWadEntry;
+    std::function<void(int)>& onExtractWadEntry;
+    std::function<void()>& onExtractAllWad;
     WadReader* wadReader;
     std::function<void(int)>& onSelectKfmClip;
     std::function<void()>& onClearExternalClip;

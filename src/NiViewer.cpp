@@ -649,6 +649,96 @@ int main(int argc, char** argv) {
         }
     };
 
+    ui.onExtractWadEntry = [&](int recordIndex) {
+        if (!wadReader.isOpen() || recordIndex < 0 ||
+            static_cast<size_t>(recordIndex) >= wadReader.getRecords().size()) {
+            return;
+        }
+        const auto& rec = wadReader.getRecords()[recordIndex];
+        std::string folder = FileDialogs::selectFolder("Extract File To...");
+        if (folder.empty()) return;
+        std::vector<uint8_t> bytes;
+        std::string err;
+        if (!wadReader.readEntry(recordIndex, bytes, err)) {
+            ui.setExportStatus(false, "Extract failed: " + err);
+            return;
+        }
+        fs::path baseName = fs::path(rec.filename).filename();
+        fs::path outPath = fs::path(folder) / baseName;
+        std::ofstream out(outPath, std::ios::binary);
+        if (!out) {
+            ui.setExportStatus(false, "Could not write " + outPath.filename().string());
+            return;
+        }
+        if (!bytes.empty()) {
+            out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        }
+        ui.setExportStatus(true, "Extracted " + outPath.filename().string());
+    };
+
+    ui.onExtractAllWad = [&]() {
+        if (!wadReader.isOpen()) return;
+        if (asyncExport.running.load()) {
+            ui.setExportStatus(false, "Another export/extract is already in progress.");
+            return;
+        }
+        std::string folder = FileDialogs::selectFolder("Extract Whole WAD Archive To...");
+        if (folder.empty()) return;
+        if (asyncExport.worker.joinable()) asyncExport.worker.join();
+        asyncExport.running.store(true);
+        asyncExport.done.store(false);
+        asyncExport.success.store(false);
+        asyncExport.progress.store(0.0f);
+        asyncExport.label = "Extracted WAD";
+        asyncExport.outPath = folder;
+        asyncExport.error.clear();
+        asyncExport.texCount = 0;
+
+        asyncExport.worker = std::thread([&wadReader, &asyncExport, folder]() {
+            const auto& recs = wadReader.getRecords();
+            const size_t total = recs.size();
+            size_t okCount = 0;
+            std::string lastErr;
+            std::vector<uint8_t> bytes;
+            for (size_t i = 0; i < total; ++i) {
+                const auto& rec = recs[i];
+                std::string err;
+                if (wadReader.readEntry(static_cast<int>(i), bytes, err)) {
+                    fs::path rel(rec.filename);
+                    fs::path dest = fs::path(folder) / rel;
+                    std::error_code ec;
+                    fs::create_directories(dest.parent_path(), ec);
+                    std::ofstream out(dest, std::ios::binary);
+                    if (out) {
+                        if (!bytes.empty()) {
+                            out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                        }
+                        ++okCount;
+                    }
+                    else {
+                        lastErr = "Could not write " + rec.filename;
+                    }
+                }
+                else {
+                    lastErr = err;
+                }
+                if ((i & 31) == 0 || i + 1 == total) {
+                    asyncExport.progress.store(static_cast<float>(i + 1) / std::max<size_t>(1, total));
+                }
+            }
+            asyncExport.texCount = okCount;
+            if (okCount > 0 || total == 0) {
+                asyncExport.success.store(true);
+            }
+            else {
+                asyncExport.error = lastErr.empty() ? "No files extracted" : lastErr;
+                asyncExport.success.store(false);
+            }
+            asyncExport.running.store(false);
+            asyncExport.done.store(true);
+        });
+    };
+
     ui.onOpenWadEntry = [&](int recordIndex) {
         if (!wadReader.isOpen() || recordIndex < 0 ||
             static_cast<size_t>(recordIndex) >= wadReader.getRecords().size()) {
@@ -844,6 +934,11 @@ int main(int argc, char** argv) {
             ui.activeKfmClipIndex = -1;
 
             sceneData = std::move(asyncLoad.stagedScene);
+            // Stop and reset animation state whenever a new model finishes loading
+            sceneData.animations.playing = false;
+            sceneData.animations.hasPlayed = false;
+            sceneData.animations.scrubbing = false;
+            sceneData.animations.currentTime = sceneData.animations.startTime;
             MeshExtractor::uploadSharedBuffers(sceneData);
             camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound(), renderSettings.rotateZtoY);
             currentFilePath = asyncLoad.resolvedPath;
@@ -985,8 +1080,10 @@ int main(int argc, char** argv) {
             }
             ui.setExportProgress(false, 0.0f, "");
             if (asyncExport.success.load()) {
+                const bool isWadExtract = (asyncExport.label == "Extracted WAD");
+                const char* unit = isWadExtract ? " file" : " texture";
                 ui.setExportStatus(true, asyncExport.label + ": " + fs::path(asyncExport.outPath).filename().string() +
-                                         " (" + std::to_string(asyncExport.texCount) + " texture" +
+                                         " (" + std::to_string(asyncExport.texCount) + unit +
                                          (asyncExport.texCount == 1 ? "" : "s") + ")");
             }
             else {

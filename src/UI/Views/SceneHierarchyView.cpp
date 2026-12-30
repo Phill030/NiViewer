@@ -145,7 +145,9 @@ void popPillStyle() {
 } // namespace
 
 void SceneHierarchyView::focusNode(int blockIndex) {
+    m_typeFilterMask = 0;
     m_pendingFocusBlock = blockIndex;
+    m_scrollFramesLeft = 2;
 }
 
 void SceneHierarchyView::renderTreeNode(const SceneNodeInfo& node, ViewerContext& ctx) {
@@ -732,9 +734,14 @@ void SceneHierarchyView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
             }
             if (found) {
                 m_scrollTargetBlockIndex = m_pendingFocusBlock;
-                ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+                if (m_scrollFramesLeft > 0) --m_scrollFramesLeft;
             }
-            m_pendingFocusBlock = -1;
+            else {
+                m_scrollFramesLeft = 0;
+            }
+            if (m_scrollFramesLeft <= 0) {
+                m_pendingFocusBlock = -1;
+            }
         }
         else if (ctx.sceneData.selection.scrollToSelectionInTree && ctx.sceneData.selection.hasSelection()) {
             int targetBlock = ctx.sceneData.selection.groupBlockIndex;

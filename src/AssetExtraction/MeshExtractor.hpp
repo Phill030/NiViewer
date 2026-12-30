@@ -24,6 +24,7 @@ public:
     static void uploadSharedBuffers(SceneData& scene);
 
 private:
+    static void extractAnimations(NiFile& file, SceneData& scene);
     static glm::mat4 getLocalTransform(const NiAvObject& avObj);
     static void uploadMeshToGPU(const std::string& name,
                                 int blockIndex,

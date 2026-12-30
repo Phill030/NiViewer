@@ -107,8 +107,6 @@ if(NOT EXISTS "${FA_FONT_PATH}")
 endif()
 
 set(HEADER_FILES
-	"src/NiViewer.h"
-
     "src/Core/SceneTypes.hpp"
     "src/Core/Camera.hpp"
     "src/Core/Framebuffer.hpp"
@@ -119,7 +117,9 @@ set(HEADER_FILES
     "src/Core/CliRunner.hpp"
 
     "src/Rendering/SceneRenderer.hpp"
+    "src/Rendering/SceneRendererInternals.hpp"
 
+    "src/UI/WadFileVisuals.hpp"
     "src/UI/ViewerUI.hpp"
     "src/UI/Theme.hpp"
     "src/UI/IViewerWindow.hpp"
@@ -139,12 +139,7 @@ set(HEADER_FILES
     "src/AssetExtraction/FbxExporter.hpp"
     "src/AssetExtraction/TextureManager.hpp"
     "src/AssetExtraction/ZoneParser.hpp"
-    "src/AssetExtraction/FileMapping.hpp"
-    "src/AssetExtraction/Wad/Archive.hpp"
     "src/AssetExtraction/Wad/WadReader.hpp"
-    "src/AssetExtraction/Wad/FileEntry.hpp"
-    "src/AssetExtraction/Wad/AssetData.hpp"
-    "src/AssetExtraction/Wad/ByteReader.hpp"
 )
 
 set(SOURCE_FILES
@@ -172,13 +167,13 @@ set(SOURCE_FILES
     "src/UI/Views/TexturePreviewView.cpp"
 
     "src/AssetExtraction/MeshExtractor.cpp"
+    "src/AssetExtraction/MeshExtractorAnim.cpp"
     "src/AssetExtraction/KfmParser.cpp"
     "src/AssetExtraction/KfLoader.cpp"
     "src/AssetExtraction/FbxExporter.cpp"
     "src/AssetExtraction/TextureManager.cpp"
     "src/AssetExtraction/ZoneParser.cpp"
     "src/AssetExtraction/Wad/WadReader.cpp"
-    "src/AssetExtraction/FileMapping.cpp"
 )
 
 add_executable (NiViewer ${SOURCE_FILES} ${HEADER_FILES})

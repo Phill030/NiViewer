@@ -30,8 +30,8 @@ private:
     bool m_meshFilterDirty = true;
 
     int m_pendingFocusBlock = -1;
-
     int m_scrollTargetBlockIndex = -1;
+    int m_scrollFramesLeft = 0;
     std::unordered_set<int> m_expandAncestorBlocks;
     float m_clipMinY = -1e9f;
     float m_clipMaxY = 1e9f;

@@ -187,6 +187,18 @@ void ViewportView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
                         ctx.renderSettings.selectedLightIndex = li;
                         ctx.renderSettings.selectedEmitterIndex = -1;
                         ctx.sceneData.selection.clear();
+                        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && light.blockIndex >= 0 && ctx.onJumpToNode) {
+                            ctx.onJumpToNode(light.blockIndex);
+                        }
+                        gizmoClicked = true;
+                    }
+                    else if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !gizmoClicked) {
+                        ctx.renderSettings.selectedLightIndex = li;
+                        ctx.renderSettings.selectedEmitterIndex = -1;
+                        ctx.sceneData.selection.clear();
+                        if (light.blockIndex >= 0 && ctx.onJumpToNode) {
+                            ctx.onJumpToNode(light.blockIndex);
+                        }
                         gizmoClicked = true;
                     }
                     char buf[224];
@@ -399,17 +411,7 @@ void ViewportView::render(ViewerContext& ctx, ImGuiCond layoutCond) {
         }
     }
 
-    // Space toggles animation playback when viewport is hovered or focused
-    if (!io.WantTextInput &&
-        (isViewportHovered || ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) &&
-        ImGui::IsKeyPressed(ImGuiKey_Space, false) &&
-        !ctx.sceneData.animations.tracks.empty()) {
-        auto& anim = ctx.sceneData.animations;
-        anim.playing = !anim.playing;
-        if (anim.playing) {
-            anim.hasPlayed = true;
-        }
-    }
+    // Space play/pause is handled globally in ViewerUI so focused panels never double-toggle it.
 
     const float pad = 10.0f;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.07f, 0.08f, 0.11f, 0.80f));
