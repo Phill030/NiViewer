@@ -309,6 +309,7 @@ std::string TextureManager::resolveTextureFile(const std::string& rawPath,
 }
 
 static GLuint uploadRawPixelDataToGL(PixelFormat pixelFormat,
+                                     uint8_t bitsPerPixel,
                                      uint32_t numMipMaps,
                                      const std::vector<MipMap>& mipMaps,
                                      const std::vector<uint8_t>& pixelData,
@@ -371,12 +372,23 @@ static GLuint uploadRawPixelDataToGL(PixelFormat pixelFormat,
             }
         }
         else if (pixelFormat == PixelFormat::PX_FMT_RGB) {
-            size_t expectedSize = static_cast<size_t>(mm.width) * mm.height * 3;
-            if (expectedSize <= availableBytes) {
-                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, mm.width, mm.height, 0, GL_RGB, GL_UNSIGNED_BYTE, dataPtr);
-                glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-                levelsUploaded++;
+            if (bitsPerPixel == 16) {
+                size_t expectedSize = static_cast<size_t>(mm.width) * mm.height * 2;
+                if (expectedSize <= availableBytes) {
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+                    glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, mm.width, mm.height, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, dataPtr);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                    levelsUploaded++;
+                }
+            }
+            else {
+                size_t expectedSize = static_cast<size_t>(mm.width) * mm.height * 3;
+                if (expectedSize <= availableBytes) {
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, mm.width, mm.height, 0, GL_RGB, GL_UNSIGNED_BYTE, dataPtr);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                    levelsUploaded++;
+                }
             }
         }
     }
@@ -523,7 +535,7 @@ static GLuint uploadCubeMapRawToGL(PixelFormat pixelFormat,
 }
 
 GLuint TextureManager::uploadPixelDataToGL(const NiPixelData& pixelData) {
-    return uploadRawPixelDataToGL(pixelData.pixelFormat, pixelData.numMipMaps, pixelData.mipMaps, pixelData.pixelData, maxAnisotropy);
+    return uploadRawPixelDataToGL(pixelData.pixelFormat, pixelData.bitsPerPixel, pixelData.numMipMaps, pixelData.mipMaps, pixelData.pixelData, maxAnisotropy);
 }
 
 GLuint TextureManager::loadFromPixelData(const NiPixelData& pixelData) {
@@ -542,6 +554,7 @@ void TextureManager::loadSceneTextures(NiFile& currentFile,
         std::string resolvedPath;
         std::vector<std::string> rawAliases;
         PixelFormat pixelFormat = PixelFormat::PX_FMT_UNKNOWN;
+        uint8_t bitsPerPixel = 0;
         uint32_t numMipMaps = 0;
         std::vector<MipMap> mipMaps;
         std::vector<uint8_t> pixelData;
@@ -630,6 +643,7 @@ void TextureManager::loadSceneTextures(NiFile& currentFile,
                     for (const auto& block : texNif.blocks) {
                         if (auto pxData = std::dynamic_pointer_cast<NiPixelData>(block)) {
                             job.pixelFormat = pxData->pixelFormat;
+                            job.bitsPerPixel = pxData->bitsPerPixel;
                             job.numMipMaps = pxData->numMipMaps;
                             job.mipMaps = std::move(pxData->mipMaps);
                             job.pixelData = std::move(pxData->pixelData);
@@ -638,6 +652,7 @@ void TextureManager::loadSceneTextures(NiFile& currentFile,
                         }
                         else if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(block)) {
                             job.pixelFormat = pTex->pixelFormat;
+                            job.bitsPerPixel = pTex->bitsPerPixel;
                             job.numMipMaps = pTex->numMipMaps;
                             job.mipMaps = std::move(pTex->mipMaps);
                             job.pixelData = std::move(pTex->pixelData);
@@ -670,7 +685,7 @@ void TextureManager::loadSceneTextures(NiFile& currentFile,
         for (auto& job : jobs) {
             GLuint texId = 0;
             if (job.ok) {
-                texId = uploadRawPixelDataToGL(job.pixelFormat, job.numMipMaps, job.mipMaps, job.pixelData, maxAnisotropy);
+                texId = uploadRawPixelDataToGL(job.pixelFormat, job.bitsPerPixel, job.numMipMaps, job.mipMaps, job.pixelData, maxAnisotropy);
             }
             textureCache[job.resolvedPath] = texId;
             for (const auto& alias : job.rawAliases) {
@@ -785,7 +800,7 @@ GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
             }
         }
         else if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(currentFile.blocks[embeddedPixelDataIndex])) {
-            GLuint texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData, maxAnisotropy);
+            GLuint texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->bitsPerPixel, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData, maxAnisotropy);
             if (texId != 0) {
                 embeddedCache[embeddedPixelDataIndex] = texId;
                 LoadedTextureInfo info;
@@ -842,7 +857,7 @@ GLuint TextureManager::getOrCreateTexture(NiFile& currentFile,
                 }
             }
             else if (auto pTex = std::dynamic_pointer_cast<NiPersistentSrcTextureRendererData>(block)) {
-                texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData, maxAnisotropy);
+                texId = uploadRawPixelDataToGL(pTex->pixelFormat, pTex->bitsPerPixel, pTex->numMipMaps, pTex->mipMaps, pTex->pixelData, maxAnisotropy);
                 if (!pTex->mipMaps.empty()) {
                     w = static_cast<int>(pTex->mipMaps[0].width);
                     h = static_cast<int>(pTex->mipMaps[0].height);
