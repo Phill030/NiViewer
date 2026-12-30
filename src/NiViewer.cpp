@@ -10,6 +10,9 @@
 #include "Core/SceneTypes.hpp"
 #include "Core/Camera.hpp"
 #include "Core/Framebuffer.hpp"
+#include "Core/FileDialogs.hpp"
+#include "Core/AnimCapture.hpp"
+#include "Core/CliRunner.hpp"
 #include "AssetExtraction/MeshExtractor.hpp"
 #include "AssetExtraction/FbxExporter.hpp"
 #include "AssetExtraction/KfmParser.hpp"
@@ -17,6 +20,7 @@
 #include "AssetExtraction/TextureManager.hpp"
 #include "Rendering/SceneRenderer.hpp"
 #include "UI/ViewerUI.hpp"
+#include "UI/Theme.hpp"
 #include "AssetExtraction/ZoneParser.hpp"
 
 #include <iostream>
@@ -27,6 +31,9 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include <thread>
+#include <atomic>
+#include <chrono>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -38,137 +45,6 @@
 #endif
 
 namespace fs = std::filesystem;
-
-static std::string sanitizeFilename(const std::string& name) {
-    std::string out;
-    out.reserve(name.size());
-    for (char c : name) {
-        if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' ||
-            c == '"' || c == '<' || c == '>' || c == '|') {
-            out.push_back('_');
-        }
-        else {
-            out.push_back(c);
-        }
-    }
-    return out.empty() ? "export" : out;
-}
-
-static std::string showOpenFileDialog(const char* filter, const char* defExt) {
-#ifdef _WIN32
-    char fileBuf[MAX_PATH] = "";
-    OPENFILENAMEA ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFilter = filter;
-    ofn.lpstrFile = fileBuf;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = defExt;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameA(&ofn)) {
-        return std::string(fileBuf);
-    }
-    return "";
-#else
-    (void)filter; (void)defExt;
-    return "";
-#endif
-}
-
-static std::string showSaveFbxDialog(const std::string& defaultName) {
-#ifdef _WIN32
-    char fileBuf[MAX_PATH] = "";
-    std::string suggested = sanitizeFilename(defaultName);
-    if (suggested.size() < 4 || suggested.substr(suggested.size() - 4) != ".fbx") {
-        suggested += ".fbx";
-    }
-    strncpy_s(fileBuf, sizeof(fileBuf), suggested.c_str(), _TRUNCATE);
-
-    OPENFILENAMEA ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFilter = "FBX Files (*.fbx)\0*.fbx\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile = fileBuf;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = "fbx";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-
-    if (GetSaveFileNameA(&ofn)) {
-        return std::string(fileBuf);
-    }
-    return "";
-#else
-    return sanitizeFilename(defaultName) + ".fbx";
-#endif
-}
-
-static std::string showSavePngDialog(const std::string& defaultName) {
-#ifdef _WIN32
-    char fileBuf[MAX_PATH] = "";
-    std::string stem = fs::path(defaultName).stem().string();
-    std::string suggested = sanitizeFilename(stem) + ".png";
-    strncpy_s(fileBuf, sizeof(fileBuf), suggested.c_str(), _TRUNCATE);
-
-    OPENFILENAMEA ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFilter = "PNG Image (*.png)\0*.png\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile = fileBuf;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = "png";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-
-    if (GetSaveFileNameA(&ofn)) {
-        return std::string(fileBuf);
-    }
-    return "";
-#else
-    return sanitizeFilename(defaultName) + ".png";
-#endif
-}
-
-static std::string showSaveHexDialog(const std::string& defaultName) {
-#ifdef _WIN32
-    char fileBuf[MAX_PATH] = "";
-    std::string suggested = sanitizeFilename(defaultName) + ".txt";
-    strncpy_s(fileBuf, sizeof(fileBuf), suggested.c_str(), _TRUNCATE);
-
-    OPENFILENAMEA ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFilter = "HEX Dump (*.txt)\0*.txt\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile = fileBuf;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = "txt";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-
-    if (GetSaveFileNameA(&ofn)) {
-        return std::string(fileBuf);
-    }
-    return "";
-#else
-    return sanitizeFilename(defaultName) + ".txt";
-#endif
-}
-
-static std::string showSelectFolderDialog(const char* title) {
-#ifdef _WIN32
-    BROWSEINFOA bi{};
-    bi.lpszTitle = title;
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderA(&bi);
-    if (pidl) {
-        char pathBuf[MAX_PATH] = "";
-        bool ok = SHGetPathFromIDListA(pidl, pathBuf) != FALSE;
-        CoTaskMemFree(pidl);
-        if (ok) return std::string(pathBuf);
-    }
-    return "";
-#else
-    (void)title;
-    return ".";
-#endif
-}
 
 static void glfwErrorCallback(int error, const char* description) {
     std::cerr << "GLFW Error " << error << ": " << description << "\n";
@@ -185,6 +61,12 @@ static void glfwDropCallback(GLFWwindow* /*window*/, int count, const char** pat
 }
 
 int main(int argc, char** argv) {
+    // Handle headless CLI exports/captures before creating a visible GUI window
+    std::string initialCliNif;
+    if (auto cliExit = CliRunner::tryRunHeadless(argc, argv, initialCliNif)) {
+        return *cliExit;
+    }
+
     glfwSetErrorCallback(glfwErrorCallback);
     if (!glfwInit()) {
         std::cerr << "Failed to initialize GLFW\n";
@@ -224,37 +106,9 @@ int main(int argc, char** argv) {
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
 
-    // Load default font + merge Font Awesome 6 Free Solid icons
-    {
-        ImFontConfig defaultConfig;
-        defaultConfig.SizePixels = 13.0f;
-        defaultConfig.PixelSnapH = true;
-        io.Fonts->AddFontDefault(&defaultConfig);
-
-        fs::path faPath = "fonts/fa-solid-900.ttf";
-#ifdef _WIN32
-        if (!fs::exists(faPath)) {
-            char exePath[MAX_PATH] = "";
-            if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-                faPath = fs::path(exePath).parent_path() / "fonts" / "fa-solid-900.ttf";
-            }
-        }
-#endif
-        if (fs::exists(faPath)) {
-            ImFontConfig iconsConfig;
-            iconsConfig.MergeMode = true;
-            iconsConfig.PixelSnapH = true;
-            iconsConfig.GlyphMinAdvanceX = 13.0f;
-            static const ImWchar iconRanges[] = { ICON_MIN_FA, ICON_MAX_16_FA, 0 };
-            io.Fonts->AddFontFromFileTTF(faPath.string().c_str(), 13.0f, &iconsConfig, iconRanges);
-        }
-    }
-
-    ImGui::StyleColorsDark();
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 5.0f;
-    style.FrameRounding = 4.0f;
-    style.GrabRounding = 4.0f;
+    // Load UI fonts (each merged with Font Awesome 6 icons) and apply dark slate theme
+    auto loadedFonts = NiViewerTheme::loadAvailableFonts(io);
+    NiViewerTheme::applyDarkSlateTheme();
 
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -277,7 +131,81 @@ int main(int argc, char** argv) {
     textureManager.init();
 
     ViewerUI ui;
+    ui.setAvailableFonts(std::move(loadedFonts), 0);
     std::string currentFilePath;
+
+    // Async FBX export state (keeps UI responsive while encoding PNGs & writing binary FBX)
+    struct AsyncExportState
+    {
+        std::atomic<bool> running{ false };
+        std::atomic<bool> done{ false };
+        std::atomic<bool> success{ false };
+        std::atomic<float> progress{ 0.0f };
+        std::string label;
+        std::string outPath;
+        std::string error;
+        size_t texCount = 0;
+        std::thread worker;
+    };
+    AsyncExportState asyncExport;
+
+    auto startAsyncFbxExport = [&](const std::string& outPath,
+                                   const std::string& label,
+                                   const std::vector<const RenderableMesh*>& toExport,
+                                   bool recenter) {
+        if (asyncExport.running.load()) {
+            ui.showToast("An FBX export is already in progress.", true);
+            return;
+        }
+        if (asyncExport.worker.joinable()) {
+            asyncExport.worker.join();
+        }
+        auto job = FbxExporter::prepareJob(outPath, toExport, renderSettings.rotateZtoY, recenter, &sceneData, ui.fbxOptions);
+        asyncExport.running.store(true);
+        asyncExport.done.store(false);
+        asyncExport.success.store(false);
+        asyncExport.progress.store(0.0f);
+        asyncExport.label = label;
+        asyncExport.outPath = outPath;
+        asyncExport.error.clear();
+        asyncExport.texCount = 0;
+
+        ui.setExportProgress(true, 0.0f, "Exporting " + fs::path(outPath).filename().string());
+
+        asyncExport.worker = std::thread([&asyncExport, job]() {
+            std::string err;
+            size_t texCount = 0;
+            bool ok = FbxExporter::runJob(*job, err, &texCount, &asyncExport.progress);
+            asyncExport.error = std::move(err);
+            asyncExport.texCount = texCount;
+            asyncExport.success.store(ok);
+            asyncExport.done.store(true);
+            asyncExport.running.store(false);
+        });
+    };
+
+    // Async NIF loader + live frame-by-frame texture streaming state
+    struct AsyncLoadState
+    {
+        std::atomic<bool> parsing{ false };
+        std::atomic<bool> parsedReady{ false };
+        std::atomic<bool> parseFailed{ false };
+        std::atomic<float> progress{ 0.0f };
+        std::string resolvedPath;
+        std::string fileName;
+        std::string error;
+        std::shared_ptr<NiFile> parsedFile;
+        SceneData stagedScene;
+        std::thread worker;
+
+        // Stage 2: main-thread live texture streaming
+        bool streamingTextures = false;
+        std::shared_ptr<NiFile> activeFile;
+        std::string modelDir;
+        std::string customDir;
+        size_t nextMeshIdx = 0;
+    };
+    AsyncLoadState asyncLoad;
 
     auto loadNifFile = [&](const std::string& path) -> bool {
         std::string resolvedPath = path;
@@ -288,32 +216,50 @@ int main(int argc, char** argv) {
             else if (fs::exists("data/" + path)) resolvedPath = "data/" + path;
             else {
                 std::cerr << "File does not exist: " << path << "\n";
+                ui.showToast("File does not exist: " + path, true);
                 return false;
             }
         }
-        try {
-            std::cout << "Loading NIF: " << resolvedPath << "...\n";
-            NiFile file(resolvedPath);
-            sceneData.clear();
-            textureManager.clear();
-            sceneData = MeshExtractor::extractScene(file);
-
-            // Bind textures from NiPixelData / NiPersistentSrcTextureRendererData (embedded or parallel external texture NIFs)
-            textureManager.setAllowHashFallback(renderSettings.fallbackHashlessTextures);
-            std::string modelDir = fs::path(resolvedPath).parent_path().string();
-            textureManager.loadSceneTextures(file, sceneData, ui.getCustomTextureDir(), modelDir);
-
-            camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound(), renderSettings.rotateZtoY);
-            currentFilePath = resolvedPath;
-            strncpy_s(ui.filePathBuffer, resolvedPath.c_str(), sizeof(ui.filePathBuffer) - 1);
-            std::cout << "Loaded " << sceneData.meshes.size() << " meshes, "
-                << sceneData.totalTriangles << " triangles.\n";
-            return true;
-        }
-        catch (const std::exception& e) {
-            std::cerr << "Error loading NIF: " << e.what() << "\n";
+        if (asyncLoad.parsing.load()) {
+            ui.showToast("Already loading a NIF file...", true);
             return false;
         }
+        if (asyncLoad.worker.joinable()) {
+            asyncLoad.worker.join();
+        }
+        asyncLoad.streamingTextures = false;
+        asyncLoad.activeFile.reset();
+        asyncLoad.nextMeshIdx = 0;
+        asyncLoad.resolvedPath = resolvedPath;
+        asyncLoad.fileName = fs::path(resolvedPath).filename().string();
+        asyncLoad.error.clear();
+        asyncLoad.parsedFile.reset();
+        asyncLoad.stagedScene = SceneData{};
+        asyncLoad.parsing.store(true);
+        asyncLoad.parsedReady.store(false);
+        asyncLoad.parseFailed.store(false);
+        asyncLoad.progress.store(0.05f);
+
+        std::cout << "Loading NIF: " << resolvedPath << "...\n";
+        ui.setExportProgress(true, 0.05f, "Parsing " + asyncLoad.fileName);
+
+        asyncLoad.worker = std::thread([&asyncLoad, resolvedPath]() {
+            try {
+                auto file = std::make_shared<NiFile>(resolvedPath);
+                asyncLoad.progress.store(0.25f);
+                SceneData staged = MeshExtractor::extractScene(*file, false);
+                asyncLoad.progress.store(0.45f);
+                asyncLoad.parsedFile = std::move(file);
+                asyncLoad.stagedScene = std::move(staged);
+                asyncLoad.parsedReady.store(true);
+            }
+            catch (const std::exception& e) {
+                asyncLoad.error = e.what();
+                asyncLoad.parseFailed.store(true);
+            }
+            asyncLoad.parsing.store(false);
+        });
+        return true;
     };
 
     auto reloadTextures = [&]() {
@@ -325,6 +271,7 @@ int main(int argc, char** argv) {
             textureManager.setAllowHashFallback(renderSettings.fallbackHashlessTextures);
             std::string modelDir = fs::path(currentFilePath).parent_path().string();
             textureManager.loadSceneTextures(file, sceneData, ui.getCustomTextureDir(), modelDir);
+            sceneData.version = SceneData::nextVersion();
         }
         catch (const std::exception& e) {
             std::cerr << "Failed to reload textures: " << e.what() << "\n";
@@ -346,11 +293,16 @@ int main(int argc, char** argv) {
         }
     };
     ui.onExportSceneFbx = [&]() {
+        if (asyncExport.running.load()) {
+            ui.showToast("An FBX export is already in progress.", true);
+            return;
+        }
         std::vector<const RenderableMesh*> toExport;
         toExport.reserve(sceneData.meshes.size());
+        const bool includeHidden = ui.fbxOptions.includeHidden || renderSettings.showHidden;
         for (const auto& m : sceneData.meshes) {
             if (!m.visible) continue;
-            if (m.isHidden && !renderSettings.showHidden) continue;
+            if (m.isHidden && !includeHidden) continue;
             toExport.push_back(&m);
         }
         if (toExport.empty()) {
@@ -358,20 +310,16 @@ int main(int argc, char** argv) {
             return;
         }
         std::string defaultName = fs::path(currentFilePath).stem().string();
-        std::string outPath = showSaveFbxDialog(defaultName);
+        std::string outPath = FileDialogs::saveFbx(defaultName);
         if (outPath.empty()) return;
 
-        std::string err;
-        size_t texCount = 0;
-        if (FbxExporter::exportMeshes(outPath, toExport, renderSettings.rotateZtoY, false, err, &texCount)) {
-            ui.setExportStatus(true, "Exported: " + fs::path(outPath).filename().string() +
-                                     " (" + std::to_string(texCount) + " texture" + (texCount == 1 ? "" : "s") + ")");
-        }
-        else {
-            ui.setExportStatus(false, "Export failed: " + err);
-        }
+        startAsyncFbxExport(outPath, "Exported", toExport, false);
     };
     ui.onExportSelectedFbx = [&]() {
+        if (asyncExport.running.load()) {
+            ui.showToast("An FBX export is already in progress.", true);
+            return;
+        }
         if (!sceneData.selection.hasSelection()) {
             ui.setExportStatus(false, "No object selected.");
             return;
@@ -383,21 +331,65 @@ int main(int argc, char** argv) {
                 toExport.push_back(&sceneData.meshes[idx]);
             }
         }
-        std::string outPath = showSaveFbxDialog(sceneData.selection.label);
+        std::string outPath = FileDialogs::saveFbx(sceneData.selection.label);
+        if (outPath.empty()) return;
+
+        startAsyncFbxExport(outPath, "Exported object", toExport, ui.fbxOptions.recenterSelected);
+    };
+    ui.onSaveScreenshot = [&](bool transparentBg) {
+        std::string defaultStem = sceneData.selection.hasSelection()
+            ? sceneData.selection.label
+            : (currentFilePath.empty() ? "screenshot" : fs::path(currentFilePath).stem().string());
+        std::string suffix = transparentBg ? "_nobg" : "_screenshot";
+        std::string outPath = FileDialogs::savePng(defaultStem + suffix);
+        if (outPath.empty()) return;
+
+        if (transparentBg) {
+            // Re-render into the viewport FBO with transparent clear color (preserving all other settings)
+            RenderSettings tmpSettings = renderSettings;
+            tmpSettings.bgPreset = -1;
+            tmpSettings.clearColor[0] = 0.0f;
+            tmpSettings.clearColor[1] = 0.0f;
+            tmpSettings.clearColor[2] = 0.0f;
+            tmpSettings.clearColor[3] = 0.0f;
+            renderer.render(sceneData, camera, fbo, tmpSettings);
+        }
+
+        std::string err;
+        bool ok = FbxExporter::saveFramebufferToPng(fbo.textureColor, outPath, err, transparentBg);
+
+        if (transparentBg) {
+            // Restore the normal viewport render immediately
+            renderer.render(sceneData, camera, fbo, renderSettings);
+        }
+
+        if (ok) {
+            ui.setExportStatus(true, "Saved screenshot: " + fs::path(outPath).filename().string());
+        }
+        else {
+            ui.setExportStatus(false, "Screenshot failed: " + err);
+        }
+    };
+
+    // Frame-by-frame GIF/MP4 capture session (pipes raw RGBA frames directly into ffmpeg)
+    AnimCaptureSession animCapture;
+
+    ui.onCaptureAnim = [&](bool isGif, int fps) {
+        std::string defaultStem = !sceneData.animations.externalClipName.empty()
+            ? sceneData.animations.externalClipName
+            : (currentFilePath.empty() ? "capture" : fs::path(currentFilePath).stem().string());
+        std::string outPath = FileDialogs::saveAnim(defaultStem + (isGif ? "_clip" : "_video"), isGif);
         if (outPath.empty()) return;
 
         std::string err;
-        size_t texCount = 0;
-        if (FbxExporter::exportMeshes(outPath, toExport, renderSettings.rotateZtoY, true, err, &texCount)) {
-            ui.setExportStatus(true, "Exported object: " + fs::path(outPath).filename().string() +
-                                     " (" + std::to_string(texCount) + " texture" + (texCount == 1 ? "" : "s") + ")");
+        if (!animCapture.start(outPath, isGif, fps, -1.0f, false, sceneData, camera, fbo, err)) {
+            ui.setExportStatus(false, err);
+            return;
         }
-        else {
-            ui.setExportStatus(false, "Export failed: " + err);
-        }
+        ui.setExportProgress(true, 0.0f, std::string("Capturing ") + (isGif ? "GIF" : "MP4") + "...");
     };
     ui.onExportTexturePng = [&](GLuint texId, const std::string& texName) {
-        std::string outPath = showSavePngDialog(texName);
+        std::string outPath = FileDialogs::savePng(texName);
         if (outPath.empty()) return;
 
         std::string err;
@@ -414,13 +406,13 @@ int main(int argc, char** argv) {
             ui.setExportStatus(false, "No loaded textures to export.");
             return;
         }
-        std::string folder = showSelectFolderDialog("Select folder to export PNG textures");
+        std::string folder = FileDialogs::selectFolder("Select folder to export PNG textures");
         if (folder.empty()) return;
 
         size_t exported = 0;
         std::string lastErr;
         for (const auto& tex : textures) {
-            std::string stem = sanitizeFilename(fs::path(tex.name).stem().string());
+            std::string stem = FileDialogs::sanitizeFilename(fs::path(tex.name).stem().string());
             fs::path outPath = fs::path(folder) / (stem + ".png");
             std::string err;
             if (FbxExporter::exportTextureToPng(tex.texId, outPath.string(), err)) {
@@ -448,7 +440,7 @@ int main(int argc, char** argv) {
         }
 
         std::string defaultName = "block_" + std::to_string(block.index) + "_" + block.typeName + "_hex";
-        std::string outPath = showSaveHexDialog(defaultName);
+        std::string outPath = FileDialogs::saveHex(defaultName);
         if (outPath.empty()) return;
 
         std::ifstream in(currentFilePath, std::ios::binary);
@@ -497,35 +489,47 @@ int main(int argc, char** argv) {
         out.flush();
         ui.setExportStatus(true, "Exported HEX: " + fs::path(outPath).filename().string());
     };
-    ui.onLoadKfDialog = [&]() {
-        std::string kfPath = showOpenFileDialog("Gamebryo Keyframe (*.kf)\0*.kf\0All Files (*.*)\0*.*\0", "kf");
-        if (kfPath.empty()) return;
+    auto loadAnimFile = [&](const std::string& animPath) {
+        if (animPath.empty()) return;
+        std::string ext = fs::path(animPath).extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
         std::string err;
-        if (KfLoader::loadIntoScene(kfPath, sceneData, err)) {
-            ui.setExportStatus(true, "Loaded KF: " + sceneData.animations.externalClipName +
-                               " (" + std::to_string(sceneData.animations.tracks.size()) + " tracks)");
+        if (ext == ".kfm") {
+            KfmFile kfm;
+            if (!KfmParser::parse(animPath, kfm, err)) {
+                ui.setExportStatus(false, err);
+                return;
+            }
+            ui.loadedKfm = std::move(kfm);
+            ui.activeKfmClipIndex = -1;
+            std::string masterNif = KfmParser::resolveRelativePath(animPath, ui.loadedKfm.nifPath);
+            if (!masterNif.empty() && fs::exists(masterNif) && sceneData.meshes.empty()) {
+                if (ui.onLoadFile) ui.onLoadFile(masterNif);
+            }
         }
-        else {
-            ui.setExportStatus(false, err);
+        else if (ext == ".kf") {
+            if (KfLoader::loadIntoScene(animPath, sceneData, err)) {
+                ui.activeKfmClipIndex = -1;
+            }
+            else {
+                std::cerr << "KF load error: " << err << "\n";
+            }
         }
     };
-    ui.onLoadKfmDialog = [&]() {
-        std::string kfmPath = showOpenFileDialog("Gamebryo KFM (*.kfm)\0*.kfm\0All Files (*.*)\0*.*\0", "kfm");
-        if (kfmPath.empty()) return;
-        KfmFile kfm;
-        std::string err;
-        if (!KfmParser::parse(kfmPath, kfm, err)) {
-            ui.setExportStatus(false, err);
-            return;
+    ui.onOpenNifDialog = [&]() {
+        std::string nifPath = FileDialogs::openFile(
+            "Gamebryo NIF (*.nif)\0*.nif\0All Files (*.*)\0*.*\0",
+            "nif");
+        if (!nifPath.empty() && ui.onLoadFile) {
+            ui.onLoadFile(nifPath);
         }
-        ui.loadedKfm = std::move(kfm);
-        ui.activeKfmClipIndex = -1;
-        // Auto-load master NIF if none is loaded or if it exists alongside the KFM
-        std::string masterNif = KfmParser::resolveRelativePath(kfmPath, ui.loadedKfm.nifPath);
-        if (!masterNif.empty() && fs::exists(masterNif) && sceneData.meshes.empty()) {
-            if (ui.onLoadFile) ui.onLoadFile(masterNif);
-        }
-        ui.setExportStatus(true, "Loaded KFM: " + std::to_string(ui.loadedKfm.animations.size()) + " clips");
+    };
+    ui.onLoadAnimDialog = [&]() {
+        std::string animPath = FileDialogs::openFile(
+            "Gamebryo Animation (*.kf;*.kfm)\0*.kf;*.kfm\0Keyframe (*.kf)\0*.kf\0KFM Manifest (*.kfm)\0*.kfm\0All Files (*.*)\0*.*\0",
+            "kf");
+        loadAnimFile(animPath);
     };
     ui.onSelectKfmClip = [&](int clipIdx) {
         if (clipIdx < 0 || clipIdx >= static_cast<int>(ui.loadedKfm.animations.size())) return;
@@ -534,16 +538,14 @@ int main(int argc, char** argv) {
         std::string err;
         if (KfLoader::loadIntoScene(kfPath, sceneData, err)) {
             ui.activeKfmClipIndex = clipIdx;
-            ui.setExportStatus(true, "Playing clip: " + sceneData.animations.externalClipName);
         }
         else {
-            ui.setExportStatus(false, err);
+            std::cerr << "KF load error: " << err << "\n";
         }
     };
     ui.onClearExternalClip = [&]() {
         KfLoader::restoreEmbeddedTracks(sceneData);
         ui.activeKfmClipIndex = -1;
-        ui.setExportStatus(true, "Cleared external clip");
     };
     ui.getZoneExplorer().onLoadXmlRequested = [&](const std::string& path) {
         try {
@@ -576,11 +578,14 @@ int main(int argc, char** argv) {
                         ui.setCustomTextureDir(pathStr);
                         reloadTextures();
                     }
-                    else if (pathStr.size() >= 4) {
-                        std::string ext = pathStr.substr(pathStr.size() - 4);
-                        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+                    else {
+                        std::string ext = fs::path(pathStr).extension().string();
+                        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                         if (ext == ".nif") {
                             loadNifFile(pathStr);
+                        }
+                        else if (ext == ".kf" || ext == ".kfm") {
+                            loadAnimFile(pathStr);
                         }
                         else if (ext == ".dds") {
                             std::string dir = fs::path(pathStr).parent_path().string();
@@ -595,6 +600,149 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Poll async NIF load + live frame-by-frame texture streaming (keeps UI responsive!)
+        if (asyncLoad.parsing.load()) {
+            float p = asyncLoad.progress.load();
+            const char* stage = (p < 0.24f) ? "Parsing " : "Extracting ";
+            ui.setExportProgress(true, p, std::string(stage) + asyncLoad.fileName);
+        }
+        else if (asyncLoad.parseFailed.exchange(false)) {
+            if (asyncLoad.worker.joinable()) asyncLoad.worker.join();
+            ui.setExportProgress(false, 0.0f, "");
+            std::cerr << "Error loading NIF: " << asyncLoad.error << "\n";
+            ui.setExportStatus(false, "Load failed: " + asyncLoad.error);
+        }
+        else if (asyncLoad.parsedReady.exchange(false)) {
+            if (asyncLoad.worker.joinable()) asyncLoad.worker.join();
+            sceneData.clear();
+            textureManager.clear();
+            // Clear any previously loaded external .kf/.kfm animations when switching NIF files
+            ui.loadedKfm = KfmFile{};
+            ui.activeKfmClipIndex = -1;
+
+            sceneData = std::move(asyncLoad.stagedScene);
+            MeshExtractor::uploadSharedBuffers(sceneData);
+            camera.frameBounds(sceneData.getEffectiveMinBound(), sceneData.getEffectiveMaxBound(), renderSettings.rotateZtoY);
+            currentFilePath = asyncLoad.resolvedPath;
+            strncpy_s(ui.filePathBuffer, asyncLoad.resolvedPath.c_str(), sizeof(ui.filePathBuffer) - 1);
+
+            textureManager.setAllowHashFallback(renderSettings.fallbackHashlessTextures);
+            asyncLoad.activeFile = std::move(asyncLoad.parsedFile);
+            asyncLoad.modelDir = fs::path(asyncLoad.resolvedPath).parent_path().string();
+            asyncLoad.customDir = ui.getCustomTextureDir();
+            asyncLoad.nextMeshIdx = 0;
+            asyncLoad.streamingTextures = (asyncLoad.activeFile != nullptr && !sceneData.meshes.empty());
+            ui.setExportProgress(asyncLoad.streamingTextures, 0.45f,
+                                 "Loading textures (0/" + std::to_string(sceneData.meshes.size()) + ")");
+            if (!asyncLoad.streamingTextures) {
+                asyncLoad.activeFile.reset();
+                ui.setExportStatus(true, "Loaded " + asyncLoad.fileName + " (" + std::to_string(sceneData.meshes.size()) + " meshes)");
+            }
+        }
+
+        if (asyncLoad.streamingTextures && asyncLoad.activeFile) {
+            const auto frameStart = std::chrono::steady_clock::now();
+            const size_t totalMeshes = sceneData.meshes.size();
+            while (asyncLoad.nextMeshIdx < totalMeshes) {
+                auto& mesh = sceneData.meshes[asyncLoad.nextMeshIdx++];
+                if (!mesh.texturePath.empty() || mesh.embeddedPixelDataIndex >= 0) {
+                    GLuint texId = textureManager.getOrCreateTexture(*asyncLoad.activeFile, mesh.texturePath,
+                                                                     mesh.embeddedPixelDataIndex,
+                                                                     asyncLoad.customDir, asyncLoad.modelDir);
+                    if (texId != 0) {
+                        mesh.textureId = texId;
+                        mesh.hasTexture = true;
+                    }
+                }
+                if (!mesh.glowTexturePath.empty() || mesh.glowEmbeddedPixelDataIndex >= 0) {
+                    GLuint gId = textureManager.getOrCreateTexture(*asyncLoad.activeFile, mesh.glowTexturePath,
+                                                                   mesh.glowEmbeddedPixelDataIndex,
+                                                                   asyncLoad.customDir, asyncLoad.modelDir);
+                    if (gId != 0) {
+                        mesh.glowTextureId = gId;
+                        mesh.hasGlowTexture = true;
+                    }
+                }
+                if (!mesh.detailTexturePath.empty() || mesh.detailEmbeddedPixelDataIndex >= 0) {
+                    GLuint dId = textureManager.getOrCreateTexture(*asyncLoad.activeFile, mesh.detailTexturePath,
+                                                                   mesh.detailEmbeddedPixelDataIndex,
+                                                                   asyncLoad.customDir, asyncLoad.modelDir);
+                    if (dId != 0) {
+                        mesh.detailTextureId = dId;
+                        mesh.hasDetailTexture = true;
+                    }
+                }
+                auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - frameStart).count();
+                if (elapsedMs >= 8) break;
+            }
+
+            if (asyncLoad.nextMeshIdx >= totalMeshes) {
+                // Finish cube maps and flipbook animation textures
+                for (auto& te : sceneData.textureEffects) {
+                    if (te.embeddedPixelDataIndex >= 0 || !te.sourcePath.empty()) {
+                        te.texId = te.isCubeMap
+                            ? textureManager.getOrCreateCubeMap(*asyncLoad.activeFile, te.sourcePath, te.embeddedPixelDataIndex)
+                            : textureManager.getOrCreateTexture(*asyncLoad.activeFile, te.sourcePath, te.embeddedPixelDataIndex,
+                                                                asyncLoad.customDir, asyncLoad.modelDir);
+                    }
+                }
+                for (auto& tr : sceneData.animations.tracks) {
+                    if (tr.kind != AnimTrackKind::Flipbook) continue;
+                    tr.flipTextureIds.resize(tr.flipSourcePaths.size(), 0);
+                    for (size_t fi = 0; fi < tr.flipSourcePaths.size(); ++fi) {
+                        int embIdx = (fi < tr.flipEmbeddedIndices.size()) ? tr.flipEmbeddedIndices[fi] : -1;
+                        tr.flipTextureIds[fi] = textureManager.getOrCreateTexture(*asyncLoad.activeFile, tr.flipSourcePaths[fi],
+                                                                                  embIdx, asyncLoad.customDir, asyncLoad.modelDir);
+                    }
+                }
+                asyncLoad.streamingTextures = false;
+                asyncLoad.activeFile.reset();
+                // Assign a fresh globally unique version so SceneRenderer re-sorts opaque MultiDraw batches by textureId
+                // without ever colliding with the next loaded NIF's version!
+                sceneData.version = SceneData::nextVersion();
+                ui.setExportProgress(false, 0.0f, "");
+                std::cout << "Loaded " << sceneData.meshes.size() << " meshes, "
+                    << sceneData.totalTriangles << " triangles.\n";
+                ui.setExportStatus(true, "Loaded " + asyncLoad.fileName + " (" +
+                                         std::to_string(sceneData.meshes.size()) + " meshes, " +
+                                         std::to_string(sceneData.totalTriangles) + " tris)");
+            }
+            else {
+                float frac = static_cast<float>(asyncLoad.nextMeshIdx) / static_cast<float>(totalMeshes);
+                ui.setExportProgress(true, 0.45f + 0.55f * frac,
+                                     "Loading textures (" + std::to_string(asyncLoad.nextMeshIdx) + "/" +
+                                     std::to_string(totalMeshes) + ")");
+            }
+        }
+
+        // Poll async FBX export progress / completion
+        if (asyncExport.running.load()) {
+            ui.setExportProgress(true, asyncExport.progress.load(),
+                                 "Exporting " + fs::path(asyncExport.outPath).filename().string());
+        }
+        else if (asyncExport.done.exchange(false)) {
+            if (asyncExport.worker.joinable()) {
+                asyncExport.worker.join();
+            }
+            ui.setExportProgress(false, 0.0f, "");
+            if (asyncExport.success.load()) {
+                ui.setExportStatus(true, asyncExport.label + ": " + fs::path(asyncExport.outPath).filename().string() +
+                                         " (" + std::to_string(asyncExport.texCount) + " texture" +
+                                         (asyncExport.texCount == 1 ? "" : "s") + ")");
+            }
+            else {
+                ui.setExportStatus(false, "Export failed: " + asyncExport.error);
+            }
+        }
+
+        // Sync V-Sync setting dynamically
+        static bool lastVsync = true;
+        if (renderSettings.vsync != lastVsync) {
+            lastVsync = renderSettings.vsync;
+            glfwSwapInterval(lastVsync ? 1 : 0);
+        }
+
         // Skip rendering while window is minimized to save CPU/GPU
         int display_w, display_h;
         glfwGetFramebufferSize(window, &display_w, &display_h);
@@ -604,14 +752,35 @@ int main(int argc, char** argv) {
         }
 
         // Render 3D Scene to offscreen Framebuffer
-        renderer.render(sceneData, camera, fbo, renderSettings);
+        if (animCapture.active) {
+            int rc = 0;
+            bool finished = animCapture.stepFrame(renderer, sceneData, camera, fbo, renderSettings, rc);
+            float frac = static_cast<float>(animCapture.frameIdx) / std::max(1.0f, static_cast<float>(animCapture.totalFrames));
+            ui.setExportProgress(true, frac,
+                                 std::string("Capturing ") + (animCapture.isGif ? "GIF" : "MP4") +
+                                 " (" + std::to_string(animCapture.frameIdx) + "/" +
+                                 std::to_string(animCapture.totalFrames) + ")");
+            if (finished) {
+                ui.setExportProgress(false, 0.0f, "");
+                if (rc == 0) {
+                    ui.setExportStatus(true, std::string("Saved ") + (animCapture.isGif ? "GIF: " : "MP4: ") +
+                                             fs::path(animCapture.outPath).filename().string());
+                }
+                else {
+                    ui.setExportStatus(false, "Capture failed (ffmpeg exit code " + std::to_string(rc) + ")");
+                }
+            }
+        }
+        else {
+            renderer.render(sceneData, camera, fbo, renderSettings);
+        }
 
         // Render ImGui UI
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
-        ui.render(window, sceneData, renderSettings, camera, fbo, textureManager, currentFilePath);
+        ui.render(window, sceneData, renderSettings, camera, fbo, textureManager, currentFilePath, &renderer);
 
         ImGui::Render();
 
@@ -625,6 +794,13 @@ int main(int argc, char** argv) {
     }
 
     // Cleanup
+    animCapture.abort();
+    if (asyncLoad.worker.joinable()) {
+        asyncLoad.worker.join();
+    }
+    if (asyncExport.worker.joinable()) {
+        asyncExport.worker.join();
+    }
     sceneData.clear();
     fbo.cleanup();
 

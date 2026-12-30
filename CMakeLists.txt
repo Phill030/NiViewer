@@ -114,10 +114,14 @@ set(HEADER_FILES
     "src/Core/Framebuffer.hpp"
     "src/Core/Shader.hpp"
     "src/Core/Zone.hpp"
+    "src/Core/FileDialogs.hpp"
+    "src/Core/AnimCapture.hpp"
+    "src/Core/CliRunner.hpp"
 
     "src/Rendering/SceneRenderer.hpp"
 
     "src/UI/ViewerUI.hpp"
+    "src/UI/Theme.hpp"
     "src/UI/IViewerWindow.hpp"
     "src/UI/ViewerContext.hpp"
     "src/UI/Views/BlockListView.hpp"
@@ -148,10 +152,14 @@ set(SOURCE_FILES
     "src/Core/Camera.cpp"
     "src/Core/Framebuffer.cpp"
     "src/Core/Shader.cpp"
+    "src/Core/FileDialogs.cpp"
+    "src/Core/AnimCapture.cpp"
+    "src/Core/CliRunner.cpp"
 
     "src/Rendering/SceneRenderer.cpp"
 
     "src/UI/ViewerUI.cpp"
+    "src/UI/Theme.cpp"
     "src/UI/Views/BlockListView.cpp"
     "src/UI/Views/AnimationTimelineView.cpp"
     "src/UI/Views/SceneHierarchyView.cpp"
