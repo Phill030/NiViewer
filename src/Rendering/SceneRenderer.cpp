@@ -65,8 +65,11 @@ uniform vec3 negLightDir;
 uniform vec3 meshColor;
 uniform vec3 materialTint;
 uniform vec3 materialEmissive;
+uniform vec3 materialSpecular;
+uniform float materialShininess;
 uniform float materialAlpha;
 uniform bool useNormalsColor;
+uniform int debugViewMode; // 0=Lit, 1=Normals, 2=VertexColors, 3=UVChecker
 uniform sampler2D diffuseTexture;
 uniform sampler2D glowTexture;
 uniform sampler2D detailTexture;
@@ -97,9 +100,26 @@ uniform vec3 pointLightAmbient[32];
 uniform vec3 pointLightAtten[32];
 
 void main() {
-    if (useNormalsColor) {
+    int mode = (useNormalsColor && debugViewMode == 0) ? 1 : debugViewMode;
+    if (mode == 1) {
         vec3 norm = normalize(Normal);
         FragColor = vec4(norm * 0.5 + 0.5, 1.0);
+        return;
+    }
+    if (mode == 2) {
+        FragColor = vec4(VertexColor.rgb, 1.0);
+        return;
+    }
+    if (mode == 3) {
+        vec2 uv = TexCoords * 12.0;
+        float cx = floor(uv.x);
+        float cy = floor(uv.y);
+        float checker = mod(cx + cy, 2.0);
+        vec3 c0 = vec3(0.18, 0.20, 0.24);
+        vec3 c1 = vec3(0.84, 0.87, 0.92);
+        vec3 col = mix(c0, c1, checker);
+        col = mix(col, vec3(clamp(fract(TexCoords.x), 0.0, 1.0), clamp(fract(TexCoords.y), 0.0, 1.0), 0.35), 0.25);
+        FragColor = vec4(col, 1.0);
         return;
     }
 
@@ -128,13 +148,24 @@ void main() {
         vec3 norm = normalize(Normal);
         vec3 base = (hasTexture ? finalColor.rgb : (meshColor * VertexColor.rgb)) * materialTint;
         vec3 emissiveContrib = hasTexture ? (finalColor.rgb * materialEmissive) : materialEmissive;
+        bool hasSpec = (materialSpecular.r + materialSpecular.g + materialSpecular.b) > 0.01;
+        vec3 V = (hasSpec || envMapMode != 0) ? normalize(cameraPos - WorldPos) : vec3(0.0, 0.0, 1.0);
+        vec3 N = (dot(norm, V) >= 0.0) ? norm : -norm;
+        float shininess = max(materialShininess, 1.0);
 
         if (hasSceneLights != 0) {
             vec3 totalLight = sceneAmbient;
+            vec3 totalSpec = vec3(0.0);
 
             for (int i = 0; i < numDirLights; ++i) {
-                float ndl = max(dot(norm, dirLightDirs[i]), 0.0);
+                vec3 L = dirLightDirs[i];
+                float ndl = max(dot(norm, L), 0.0);
                 totalLight += dirLightAmbient[i] + dirLightDiffuse[i] * ndl;
+                if (hasSpec && ndl > 0.0) {
+                    vec3 H = normalize(L + V);
+                    float sp = pow(max(dot(N, H), 0.0), shininess);
+                    totalSpec += dirLightDiffuse[i] * sp;
+                }
             }
 
             if (numPointLights > 0) {
@@ -148,16 +179,23 @@ void main() {
                     float atten = 1.0 / max(att.x + att.y * dist + att.z * distSq, 1e-5);
                     float ndl = max(dot(norm, L), 0.0);
                     totalLight += (pointLightAmbient[i] + pointLightDiffuse[i] * ndl) * atten;
-                    if (totalLight.r >= 1.0 && totalLight.g >= 1.0 && totalLight.b >= 1.0) break;
+                    if (hasSpec && ndl > 0.0 && atten > 0.04) {
+                        vec3 H = normalize(L + V);
+                        float sp = pow(max(dot(N, H), 0.0), shininess);
+                        totalSpec += pointLightDiffuse[i] * (sp * min(atten, 1.0));
+                    }
+                    if (totalLight.r >= 1.0 && totalLight.g >= 1.0 && totalLight.b >= 1.0 &&
+                        (!hasSpec || (totalSpec.r >= 2.4 && totalSpec.g >= 2.4 && totalSpec.b >= 2.4))) break;
                 }
             }
 
             totalLight = clamp(totalLight, vec3(0.0), vec3(1.0));
-            vec3 shaded = base * totalLight + emissiveContrib + glow;
+            // Keep Blinn-Phong specular subtle so low-gloss Gamebryo terrain/stone doesn't blow out
+            vec3 specContrib = hasSpec ? clamp(totalSpec * materialSpecular * 0.12, vec3(0.0), vec3(0.28)) : vec3(0.0);
+            vec3 shaded = base * totalLight + specContrib + emissiveContrib + glow;
             if (envMapMode != 0 && finalColor.a > 0.05) {
-                vec3 V = normalize(cameraPos - WorldPos);
                 float ndv = abs(dot(norm, V));
-                vec3 R = reflect(-V, (dot(norm, V) >= 0.0) ? norm : -norm);
+                vec3 R = reflect(-V, N);
                 float fresnel = pow(1.0 - ndv, 3.0);
                 vec3 envCol = (envMapMode == 2)
                     ? texture(envCubeMap, R).rgb
@@ -168,11 +206,16 @@ void main() {
         } else {
             float d = dot(norm, negLightDir);
             float lightIntensity = max(max(d, 0.0), max(-d, 0.0) * 0.4);
-            vec3 shaded = base * (0.35 + lightIntensity * 0.65) + emissiveContrib + glow;
+            vec3 specContrib = vec3(0.0);
+            if (hasSpec && d > 0.0) {
+                vec3 H = normalize(negLightDir + V);
+                float sp = pow(max(dot(N, H), 0.0), shininess);
+                specContrib = materialSpecular * (sp * 0.45);
+            }
+            vec3 shaded = base * (0.35 + lightIntensity * 0.65) + specContrib + emissiveContrib + glow;
             if (envMapMode != 0 && finalColor.a > 0.05) {
-                vec3 V = normalize(cameraPos - WorldPos);
                 float ndv = abs(dot(norm, V));
-                vec3 R = reflect(-V, (dot(norm, V) >= 0.0) ? norm : -norm);
+                vec3 R = reflect(-V, N);
                 float fresnel = pow(1.0 - ndv, 3.0);
                 vec3 envCol = (envMapMode == 2)
                     ? texture(envCubeMap, R).rgb
@@ -339,6 +382,7 @@ void RenderUniforms::init(GLuint prog) {
     uvAnimFlags = glGetUniformLocation(prog, "uvAnimFlags");
     negLightDir = glGetUniformLocation(prog, "negLightDir");
     useNormalsColor = glGetUniformLocation(prog, "useNormalsColor");
+    debugViewMode = glGetUniformLocation(prog, "debugViewMode");
     diffuseTexture = glGetUniformLocation(prog, "diffuseTexture");
     glowTexture = glGetUniformLocation(prog, "glowTexture");
     detailTexture = glGetUniformLocation(prog, "detailTexture");
@@ -354,6 +398,8 @@ void RenderUniforms::init(GLuint prog) {
     meshColor = glGetUniformLocation(prog, "meshColor");
     materialTint = glGetUniformLocation(prog, "materialTint");
     materialEmissive = glGetUniformLocation(prog, "materialEmissive");
+    materialSpecular = glGetUniformLocation(prog, "materialSpecular");
+    materialShininess = glGetUniformLocation(prog, "materialShininess");
     materialAlpha = glGetUniformLocation(prog, "materialAlpha");
     isSkinned = glGetUniformLocation(prog, "isSkinned");
     boneMatrices = glGetUniformLocation(prog, "boneMatrices");
@@ -380,8 +426,8 @@ SceneRenderer::SceneRenderer() = default;
 SceneRenderer::~SceneRenderer() {
     if (bboxVbo != 0) { glDeleteBuffers(1, &bboxVbo); bboxVbo = 0; }
     if (bboxVao != 0) { glDeleteVertexArrays(1, &bboxVao); bboxVao = 0; }
-    if (lightGizmoVbo != 0) { glDeleteBuffers(1, &lightGizmoVbo); lightGizmoVbo = 0; }
-    if (lightGizmoVao != 0) { glDeleteVertexArrays(1, &lightGizmoVao); lightGizmoVao = 0; }
+    if (gridVbo != 0) { glDeleteBuffers(1, &gridVbo); gridVbo = 0; }
+    if (gridVao != 0) { glDeleteVertexArrays(1, &gridVao); gridVao = 0; }
     if (particleVbo != 0) { glDeleteBuffers(1, &particleVbo); particleVbo = 0; }
     if (particleVao != 0) { glDeleteVertexArrays(1, &particleVao); particleVao = 0; }
 }
@@ -447,34 +493,14 @@ bool SceneRenderer::init() {
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
         glBindVertexArray(0);
-
-        // Octahedron diamond + 3 axis ticks for light gizmos (centered at origin, radius 1)
-        static const float gizmoLines[18 * 2 * 3] = {
-            // Upper pyramid edges
-             0, 1, 0,  1, 0, 0,   0, 1, 0, -1, 0, 0,   0, 1, 0,  0, 0, 1,   0, 1, 0,  0, 0,-1,
-            // Lower pyramid edges
-             0,-1, 0,  1, 0, 0,   0,-1, 0, -1, 0, 0,   0,-1, 0,  0, 0, 1,   0,-1, 0,  0, 0,-1,
-            // Equator
-             1, 0, 0,  0, 0, 1,   0, 0, 1, -1, 0, 0,  -1, 0, 0,  0, 0,-1,   0, 0,-1,  1, 0, 0,
-            // Ray/axis lines (6 segments: +X direction ray is longer for directional lights)
-            -1.5f, 0, 0,  1.5f, 0, 0,
-             0,-1.5f, 0,  0, 1.5f, 0,
-             0, 0,-1.5f,  0, 0, 1.5f,
-            // Extra directional indicator arrow along +X (vertices 30..35)
-             0, 0, 0,  4.0f, 0, 0,
-             4.0f, 0, 0,  3.2f, 0.5f, 0,
-             4.0f, 0, 0,  3.2f,-0.5f, 0
-        };
-        glGenVertexArrays(1, &lightGizmoVao);
-        glGenBuffers(1, &lightGizmoVbo);
-        glBindVertexArray(lightGizmoVao);
-        glBindBuffer(GL_ARRAY_BUFFER, lightGizmoVbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(gizmoLines), gizmoLines, GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
-        glBindVertexArray(0);
     }
 
+    return true;
+}
+
+bool SceneRenderer::getNodeWorldPos(int nodeIdx, glm::vec3& outPos) const {
+    if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= m_lastNodeWorldPositions.size()) return false;
+    outPos = m_lastNodeWorldPositions[nodeIdx];
     return true;
 }
 
@@ -490,8 +516,8 @@ int SceneRenderer::pickMesh(const SceneData& scene,
     }
 
     float aspect = static_cast<float>(viewportWidth) / static_cast<float>(viewportHeight);
-    float farClip = std::max(100000.0f, camera.distance * 10.0f);
-    float nearClip = std::max(0.1f, camera.distance * 0.0001f);
+    float nearClip = std::clamp(camera.distance * 0.01f, 0.5f, 200.0f);
+    float farClip = std::max(40000.0f, camera.distance * 8.0f);
     glm::mat4 projection = glm::perspective(glm::radians(45.0f), aspect, nearClip, farClip);
     glm::mat4 view = camera.getViewMatrix();
 
@@ -622,7 +648,14 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     }
 
-    glClearColor(settings.clearColor[0], settings.clearColor[1], settings.clearColor[2], settings.clearColor[3]);
+    switch (settings.bgPreset) {
+        case 0:  glClearColor(0.11f, 0.12f, 0.15f, 1.0f); break; // Dark Slate
+        case 1:  glClearColor(0.05f, 0.06f, 0.10f, 1.0f); break; // Midnight
+        case 2:  glClearColor(0.28f, 0.30f, 0.33f, 1.0f); break; // Neutral Gray
+        case 3:  glClearColor(0.02f, 0.02f, 0.02f, 1.0f); break; // Black
+        case 4:  glClearColor(0.42f, 0.06f, 0.40f, 1.0f); break; // Magenta (alpha check)
+        default: glClearColor(settings.clearColor[0], settings.clearColor[1], settings.clearColor[2], settings.clearColor[3]); break;
+    }
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     if (fbo.width <= 0 || fbo.height <= 0 || scene.meshes.empty()) {
@@ -634,8 +667,8 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
     shader.use();
 
     float aspect = static_cast<float>(fbo.width) / static_cast<float>(fbo.height);
-    float farClip = std::max(100000.0f, camera.distance * 10.0f);
-    float nearClip = std::max(0.1f, camera.distance * 0.0001f);
+    float nearClip = std::clamp(camera.distance * 0.01f, 0.5f, 200.0f);
+    float farClip = std::max(40000.0f, camera.distance * 8.0f);
     glm::mat4 projection = glm::perspective(glm::radians(45.0f), aspect, nearClip, farClip);
     glm::mat4 view = camera.getViewMatrix();
     glm::mat4 viewProj = projection * view;
@@ -653,6 +686,7 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
     // Set frame-level uniforms directly via cached locations
     glUniform3fv(uniforms.negLightDir, 1, glm::value_ptr(negLight));
     glUniform1i(uniforms.useNormalsColor, settings.useNormalsColor ? 1 : 0);
+    glUniform1i(uniforms.debugViewMode, settings.debugViewMode);
 
     // Bind active ENVIRONMENT_MAP NiTextureEffect (prefer cube map over sphere map)
     const glm::vec3 camEyePos = camera.getEyePosition();
@@ -674,8 +708,8 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
         }
     }
     glUniform1i(uniforms.envMapMode, envMode);
+    glUniform3fv(uniforms.cameraPos, 1, glm::value_ptr(camEyePos));
     if (envMode != 0) {
-        glUniform3fv(uniforms.cameraPos, 1, glm::value_ptr(camEyePos));
         if (envMode == 2) {
             glActiveTexture(GL_TEXTURE2);
             glBindTexture(GL_TEXTURE_CUBE_MAP, envCubeId);
@@ -967,6 +1001,7 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
             touchedFlipGlowProps.clear();
             touchedFlipDetailProps.clear();
             touchedAnimNodes.clear();
+            touchedHiddenNodes.clear();
             uvMask.assign(numBlocks, 0);
             uvMats.assign(numBlocks, glm::mat3(1.0f));
             uvParamsBuf.assign(numBlocks, UvParams{});
@@ -979,6 +1014,9 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
             flipDetail.assign(numBlocks, 0);
             animNodeSlots.resize(scene.transformNodes.size());
             nodeIsAnimated.assign(scene.transformNodes.size(), 0);
+            nodeHiddenAnim.assign(scene.transformNodes.size(), 0);
+            hasAnimatedTransforms = false;
+            hasAnimatedVisibility = false;
             trackHints.assign(numTracks, TrackKeyHints{});
         }
         if (trackHints.size() < numTracks) {
@@ -1596,12 +1634,15 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
             else {
                 uint64_t nonStdDepth = (!m.depthTest || !m.depthWrite) ? 1ULL : 0ULL;
                 uint64_t alphaTestBit = m.hasAlphaTest ? 1ULL : 0ULL;
-                uint64_t depthFuncBits = static_cast<uint64_t>(m.depthFunc) & 0xFULL;
-                uint64_t texKey = (settings.enableTextures && m.hasTexture) ? static_cast<uint64_t>(m.textureId & 0xFFFFFU) : 0ULL;
-                uint64_t glowKey = (settings.enableTextures && m.hasGlowTexture) ? static_cast<uint64_t>(m.glowTextureId & 0xFFFFFU) : 0ULL;
-                uint64_t tfKey = static_cast<uint64_t>(m.staticTransformId & 0x3FFF);
-                uint64_t key = (nonStdDepth << 63) | (alphaTestBit << 62) | (depthFuncBits << 58) |
-                               (texKey << 38) | (glowKey << 18) | tfKey;
+                uint64_t specBit = (m.hasMaterial && m.hasSpecular) ? 1ULL : 0ULL;
+                uint64_t depthFuncBits = static_cast<uint64_t>(m.depthFunc) & 0x7ULL;
+                uint64_t texKey = (settings.enableTextures && m.hasTexture) ? static_cast<uint64_t>(m.textureId & 0x3FFFFU) : 0ULL;
+                uint64_t glowKey = (settings.enableTextures && m.hasGlowTexture) ? static_cast<uint64_t>(m.glowTextureId & 0xFFFU) : 0ULL;
+                uint64_t detKey = (settings.enableTextures && m.hasDetailTexture) ? static_cast<uint64_t>(m.detailTextureId & 0xFFFU) : 0ULL;
+                uint64_t tfKey = static_cast<uint64_t>(m.staticTransformId & 0x3FFFU);
+                uint64_t key = (nonStdDepth << 63) | (alphaTestBit << 62) | (specBit << 61) |
+                               (depthFuncBits << 58) | (texKey << 40) | (glowKey << 28) |
+                               (detKey << 16) | tfKey;
                 tempOpaque.push_back({ static_cast<uint32_t>(i), key });
             }
         }
@@ -1668,8 +1709,10 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
         const uint32_t* opaqueOrdPtr = cachedOpaqueOrder.data();
         const size_t nOpaqueMaster = cachedOpaqueOrder.size();
 
+        const size_t nTotalMeshes = scene.meshes.size();
         for (size_t k = 0; k < nOpaqueMaster; ++k) {
             const uint32_t idx = opaqueOrdPtr[k];
+            if (idx >= nTotalMeshes) continue;
             if (isIsolated && (!isoMaskPtr || idx >= isoMaskSize || isoMaskPtr[idx] == 0)) continue;
             const RenderableMesh& m = meshesData[idx];
             if (hideHidden && m.isHidden) continue;
@@ -1694,6 +1737,7 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
 
         for (size_t k = 0; k < nTransMaster; ++k) {
             const uint32_t idx = transMasterPtr[k];
+            if (idx >= nTotalMeshes) continue;
             if (isIsolated && (!isoMaskPtr || idx >= isoMaskSize || isoMaskPtr[idx] == 0)) continue;
             const RenderableMesh& m = meshesData[idx];
             if (hideHidden && m.isHidden) continue;
@@ -1764,11 +1808,15 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
     int lastGlowUvPropIdx = -1;
     glm::vec3 currentMatTint(1.0f);
     glm::vec3 currentMatEmissive(0.0f);
+    glm::vec3 currentMatSpec(0.0f);
+    float currentMatShininess = 10.0f;
     float currentMatAlpha = 1.0f;
 
     glUniform1i(uniforms.uvAnimFlags, 0);
     glUniform3f(uniforms.materialTint, 1.0f, 1.0f, 1.0f);
     glUniform3f(uniforms.materialEmissive, 0.0f, 0.0f, 0.0f);
+    glUniform3f(uniforms.materialSpecular, 0.0f, 0.0f, 0.0f);
+    glUniform1f(uniforms.materialShininess, 10.0f);
     glUniform1f(uniforms.materialAlpha, 1.0f);
     glUniform1i(uniforms.isSkinned, 0);
 
@@ -1830,8 +1878,12 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
                               mesh.transformNodeIdx < numTransformSlots &&
                               nodeAnimPtr[mesh.transformNodeIdx] != 0;
         const bool isBB = mesh.isBillboard;
-        // Billboards always use a unique dynamic transform key (never merged into static MultiDraw batches)
-        const int tfKey = isBB ? (-1000000 - mesh.blockIndex) : (meshAnim ? (-2 - mesh.transformNodeIdx) : mesh.staticTransformId);
+        // Billboards and externally-animated world-baked nodes use unique dynamic transform keys
+        const int tfKey = isBB
+            ? (-1000000 - mesh.blockIndex)
+            : (meshAnim
+                ? (mesh.bakedWorldInSharedVbo ? (-2000000 - mesh.blockIndex) : (-2 - mesh.transformNodeIdx))
+                : mesh.staticTransformId);
 
         int targetUvFlags = 0;
         const int tpIdx = mesh.texturingPropBlockIndex;
@@ -1879,8 +1931,13 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
         const float effectiveCutoff = texActive ? (targetCutoff > 0.005f ? targetCutoff : 0.005f) : targetCutoff;
         const bool targetDepthWrite = mesh.depthWrite && (targetAdditive == 0);
 
+        const glm::vec3 targetSpec = (mesh.hasMaterial && mesh.hasSpecular) ? mesh.specularColor : glm::vec3(0.0f);
+        const float targetShininess = (mesh.hasMaterial && mesh.hasSpecular) ? std::max(mesh.glossiness, 1.0f) : 10.0f;
+
         const bool stateChanged =
             (tfKey != lastTransformKey) ||
+            (targetSpec.x != currentMatSpec.x || targetSpec.y != currentMatSpec.y || targetSpec.z != currentMatSpec.z) ||
+            (targetShininess != currentMatShininess) ||
             (targetUvFlags != currentUvAnimFlags) ||
             ((targetUvFlags & 1) != 0 && tpIdx != lastUvPropIdx) ||
             ((targetUvFlags & 2) != 0 && tpIdx != lastGlowUvPropIdx) ||
@@ -1909,16 +1966,36 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
                 float bbModel[16];
                 float bbNorm[9];
                 if (isBB) {
-                    const float* srcM = nullptr;
-                    if (meshAnim) {
-                        const AnimMatSlot& slot = animSlotsPtr[mesh.transformNodeIdx];
-                        srcM = rotZtoY ? slot.worldZtoYCols : slot.worldCols;
+                    // Anchor billboard rotation at the owning NiBillboardNode pivot so child offsets
+                    // (e.g. FX_BulbGlow_01 t=(0,0,-30.1) canceling bound=(0,0,+36.8)) stay centered!
+                    const int pivotIdx = (mesh.billboardNodeIdx >= 0 &&
+                                          static_cast<size_t>(mesh.billboardNodeIdx) < scene.transformNodes.size())
+                        ? mesh.billboardNodeIdx
+                        : mesh.transformNodeIdx;
+
+                    const float* pivotM = nullptr;
+                    if (pivotIdx >= 0 && static_cast<size_t>(pivotIdx) < scene.transformNodes.size()) {
+                        const bool pivotAnim = anyNodeAnims && pivotIdx < numTransformSlots && nodeAnimPtr[pivotIdx] != 0;
+                        if (pivotAnim) {
+                            pivotM = rotZtoY ? animSlotsPtr[pivotIdx].worldZtoYCols : animSlotsPtr[pivotIdx].worldCols;
+                        }
+                        else {
+                            if (rotZtoY) {
+                                static float tmpPivot[16];
+                                applyZtoY16(tmpPivot, scene.transformNodes[pivotIdx].bindWorldCols);
+                                pivotM = tmpPivot;
+                            }
+                            else {
+                                pivotM = scene.transformNodes[pivotIdx].bindWorldCols;
+                            }
+                        }
                     }
                     else {
-                        srcM = rotZtoY ? mesh.modelMatZtoYCols : mesh.modelMatCols;
+                        pivotM = rotZtoY ? mesh.modelMatZtoYCols : mesh.modelMatCols;
                     }
-                    const glm::vec3 pos(srcM[12], srcM[13], srcM[14]);
-                    const float scale = std::sqrt(srcM[0] * srcM[0] + srcM[1] * srcM[1] + srcM[2] * srcM[2]);
+
+                    const glm::vec3 pos(pivotM[12], pivotM[13], pivotM[14]);
+                    const float scale = std::sqrt(pivotM[0] * pivotM[0] + pivotM[1] * pivotM[1] + pivotM[2] * pivotM[2]);
                     glm::vec3 r = camRight;
                     glm::vec3 u = camUp;
                     glm::vec3 b = camBack;
@@ -1933,21 +2010,52 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
                             r = glm::normalize(glm::cross(u, b));
                         }
                     }
-                    bbModel[0]  = r.x * scale; bbModel[1]  = r.y * scale; bbModel[2]  = r.z * scale; bbModel[3]  = 0.0f;
-                    bbModel[4]  = u.x * scale; bbModel[5]  = u.y * scale; bbModel[6]  = u.z * scale; bbModel[7]  = 0.0f;
-                    bbModel[8]  = b.x * scale; bbModel[9]  = b.y * scale; bbModel[10] = b.z * scale; bbModel[11] = 0.0f;
-                    bbModel[12] = pos.x;       bbModel[13] = pos.y;       bbModel[14] = pos.z;       bbModel[15] = 1.0f;
+                    glm::mat4 bbWorld(1.0f);
+                    bbWorld[0] = glm::vec4(r * scale, 0.0f);
+                    bbWorld[1] = glm::vec4(u * scale, 0.0f);
+                    bbWorld[2] = glm::vec4(b * scale, 0.0f);
+                    bbWorld[3] = glm::vec4(pos, 1.0f);
 
-                    bbNorm[0] = r.x; bbNorm[1] = r.y; bbNorm[2] = r.z;
-                    bbNorm[3] = u.x; bbNorm[4] = u.y; bbNorm[5] = u.z;
-                    bbNorm[6] = b.x; bbNorm[7] = b.y; bbNorm[8] = b.z;
+                    if (pivotIdx >= 0 && mesh.transformNodeIdx >= 0 &&
+                        mesh.transformNodeIdx != pivotIdx &&
+                        static_cast<size_t>(mesh.transformNodeIdx) < scene.transformNodes.size()) {
+                        glm::mat4 bbBindW, meshBindW;
+                        std::memcpy(glm::value_ptr(bbBindW), scene.transformNodes[pivotIdx].bindWorldCols, sizeof(float) * 16);
+                        std::memcpy(glm::value_ptr(meshBindW), scene.transformNodes[mesh.transformNodeIdx].bindWorldCols, sizeof(float) * 16);
+                        glm::mat4 localFromBB = glm::inverse(bbBindW) * meshBindW;
+                        bbWorld = bbWorld * localFromBB;
+                    }
+
+                    std::memcpy(bbModel, glm::value_ptr(bbWorld), sizeof(float) * 16);
+                    computeNormalMat9(bbNorm, bbModel);
                     modelPtr = bbModel;
                     normPtr = bbNorm;
                 }
                 else if (meshAnim) {
                     const AnimMatSlot& slot = animSlotsPtr[mesh.transformNodeIdx];
-                    modelPtr = rotZtoY ? slot.worldZtoYCols : slot.worldCols;
-                    normPtr = rotZtoY ? slot.normZtoYCols : slot.normCols;
+                    if (mesh.bakedWorldInSharedVbo) {
+                        // External .kf animating a node whose mesh was baked into bind-world space in sharedVbo:
+                        // model = (rotZtoY ? kBaseZtoY : I) * animWorld * inverse(bindWorld)
+                        glm::mat4 animW;
+                        std::memcpy(glm::value_ptr(animW), rotZtoY ? slot.worldZtoYCols : slot.worldCols, sizeof(float) * 16);
+                        glm::mat4 deltaM = animW * glm::inverse(mesh.transform);
+                        std::memcpy(bbModel, glm::value_ptr(deltaM), sizeof(float) * 16);
+                        computeNormalMat9(bbNorm, bbModel);
+                        modelPtr = bbModel;
+                        normPtr = bbNorm;
+                    }
+                    else {
+                        modelPtr = rotZtoY ? slot.worldZtoYCols : slot.worldCols;
+                        normPtr = rotZtoY ? slot.normZtoYCols : slot.normCols;
+                    }
+                }
+                else if (mesh.bakedWorldInSharedVbo) {
+                    static const float kIdent16[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+                    static const float kZtoY16[16]  = { 1,0,0,0, 0,0,-1,0, 0,1,0,0, 0,0,0,1 };
+                    static const float kIdent9[9]   = { 1,0,0, 0,1,0, 0,0,1 };
+                    static const float kZtoY9[9]    = { 1,0,0, 0,0,-1, 0,1,0 };
+                    modelPtr = rotZtoY ? kZtoY16 : kIdent16;
+                    normPtr = rotZtoY ? kZtoY9 : kIdent9;
                 }
                 else {
                     modelPtr = rotZtoY ? mesh.modelMatZtoYCols : mesh.modelMatCols;
@@ -1986,6 +2094,15 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
                     glUniform1f(uniforms.materialAlpha, targetMatAlpha);
                     currentMatAlpha = targetMatAlpha;
                 }
+            }
+
+            if (targetSpec != currentMatSpec) {
+                glUniform3fv(uniforms.materialSpecular, 1, glm::value_ptr(targetSpec));
+                currentMatSpec = targetSpec;
+            }
+            if (targetShininess != currentMatShininess) {
+                glUniform1f(uniforms.materialShininess, targetShininess);
+                currentMatShininess = targetShininess;
             }
 
             if (hasTexInt != currentHasTexture) {
@@ -2225,7 +2342,7 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
                 cullingDisabledForAdditive = false;
             }
 
-            const bool needsPolyOffset = (m.hasAlphaBlend && !m.hasAlphaTest && !m.isAdditive);
+            const bool needsPolyOffset = (m.hasAlphaBlend && !m.hasAlphaTest);
             if (needsPolyOffset != polyOffsetActive) {
                 if (needsPolyOffset) {
                     glEnable(GL_POLYGON_OFFSET_FILL);
@@ -2272,6 +2389,7 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
         glUniform1i(uniforms.hasDetailTexture, 0);
         glUniform1i(uniforms.envMapMode, 0);
         glUniform3f(uniforms.materialEmissive, 0.0f, 0.0f, 0.0f);
+        glUniform3f(uniforms.materialSpecular, 0.0f, 0.0f, 0.0f);
         glUniform1f(uniforms.materialAlpha, 1.0f);
     glUniform1i(uniforms.isSkinned, 0);
         glUniform1f(uniforms.alphaCutoff, 0.01f);
@@ -2343,7 +2461,7 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
     }
 
     // Draw 3D selection bounding box overlay
-    if (scene.selection.hasSelection() && scene.selection.hasValidBounds && bboxVao != 0 && lineShader.id != 0) {
+    if (settings.showBoundingBox && scene.selection.hasSelection() && scene.selection.hasValidBounds && bboxVao != 0 && lineShader.id != 0) {
         glm::vec3 bMin = scene.selection.worldMin;
         glm::vec3 bMax = scene.selection.worldMax;
         glm::vec3 pad = glm::max((bMax - bMin) * 0.005f, glm::vec3(0.05f));
@@ -2367,46 +2485,113 @@ void SceneRenderer::render(const SceneData& scene, const OrbitCamera& camera, Fr
         glLineWidth(1.0f);
     }
 
-    // Draw 3D wireframe light gizmos when enabled
-    if (settings.showLightGizmos && !scene.lights.empty() && lightGizmoVao != 0 && lineShader.id != 0) {
-        glm::vec3 sceneExtent = scene.getEffectiveMaxBound() - scene.getEffectiveMinBound();
-        float sceneDiag = glm::length(sceneExtent);
-        float gizmoScale = std::clamp(sceneDiag * 0.015f, 4.0f, 40.0f);
+    // Draw subtle floor grid when enabled (XZ plane in camera Y-up view space)
+    if (settings.showFloorGrid && lineShader.id != 0) {
+        if (gridVao == 0) {
+            constexpr int halfLines = 20;
+            std::vector<float> verts;
+            verts.reserve((halfLines * 2 + 1) * 4 * 3);
+            for (int i = -halfLines; i <= halfLines; ++i) {
+                float p = static_cast<float>(i);
+                float span = static_cast<float>(halfLines);
+                // Line parallel to Z
+                verts.push_back(p); verts.push_back(0.0f); verts.push_back(-span);
+                verts.push_back(p); verts.push_back(0.0f); verts.push_back(span);
+                // Line parallel to X
+                verts.push_back(-span); verts.push_back(0.0f); verts.push_back(p);
+                verts.push_back(span);  verts.push_back(0.0f); verts.push_back(p);
+            }
+            gridVertexCount = static_cast<int>(verts.size() / 3);
+            glGenVertexArrays(1, &gridVao);
+            glGenBuffers(1, &gridVbo);
+            glBindVertexArray(gridVao);
+            glBindBuffer(GL_ARRAY_BUFFER, gridVbo);
+            glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(float), verts.data(), GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+            glBindVertexArray(0);
+        }
+
+        // Choose a clean power-of-10 spacing based on camera distance
+        float targetStep = std::max(10.0f, camera.distance * 0.08f);
+        float p10 = std::pow(10.0f, std::floor(std::log10(targetStep)));
+        float step = (targetStep / p10 < 2.0f) ? p10 : ((targetStep / p10 < 5.0f) ? 2.5f * p10 : 5.0f * p10);
+
+        float cx = std::floor(camera.target.x / (step * 5.0f)) * (step * 5.0f);
+        float cz = std::floor(camera.target.z / (step * 5.0f)) * (step * 5.0f);
+        glm::mat4 gridModel = glm::translate(glm::mat4(1.0f), glm::vec3(cx, 0.0f, cz));
+        gridModel = glm::scale(gridModel, glm::vec3(step));
+        glm::mat4 gridMvp = viewProj * gridModel;
 
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
-        glDisable(GL_BLEND);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
         lineShader.use();
-        glLineWidth(1.5f);
-        glBindVertexArray(lightGizmoVao);
-
-        for (const auto& light : scene.lights) {
-            if (light.type == SceneLightType::Ambient) continue;
-            glm::mat4 gModel = glm::translate(glm::mat4(1.0f), light.worldPosition);
-            if (light.type == SceneLightType::Directional) {
-                // Orient local +X axis along light.worldDirection
-                glm::vec3 xAxis = glm::normalize(light.worldDirection);
-                glm::vec3 upRef = (std::abs(xAxis.z) < 0.99f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
-                glm::vec3 yAxis = glm::normalize(glm::cross(upRef, xAxis));
-                glm::vec3 zAxis = glm::cross(xAxis, yAxis);
-                glm::mat4 rot(1.0f);
-                rot[0] = glm::vec4(xAxis, 0.0f);
-                rot[1] = glm::vec4(yAxis, 0.0f);
-                rot[2] = glm::vec4(zAxis, 0.0f);
-                gModel = gModel * rot;
-            }
-            gModel = glm::scale(gModel, glm::vec3(gizmoScale));
-            glm::mat4 gMvp = viewProjBase * gModel;
-
-            glm::vec3 col = light.enabled ? glm::max(light.diffuseColor, glm::vec3(0.25f)) : glm::vec3(0.35f);
-            glUniformMatrix4fv(lineMvpLoc, 1, GL_FALSE, glm::value_ptr(gMvp));
-            glUniform4f(lineColorLoc, col.r, col.g, col.b, 1.0f);
-            glDrawArrays(GL_LINES, 0, light.type == SceneLightType::Directional ? 36 : 30);
-        }
         glLineWidth(1.0f);
+        glBindVertexArray(gridVao);
+        glUniformMatrix4fv(lineMvpLoc, 1, GL_FALSE, glm::value_ptr(gridMvp));
+        const bool lightBg = (settings.bgPreset == 2);
+        if (lightBg) {
+            glUniform4f(lineColorLoc, 0.05f, 0.06f, 0.08f, 0.16f);
+        }
+        else {
+            glUniform4f(lineColorLoc, 0.65f, 0.72f, 0.85f, 0.12f);
+        }
+        glDrawArrays(GL_LINES, 0, gridVertexCount);
+        glDepthMask(GL_TRUE);
     }
+
+    // Wireframe overlay drawn on top of the shaded scene (subtle edge pass)
+    if (settings.wireframeOverlay && !settings.wireframe && settings.debugViewMode == 0 && !scene.meshes.empty()) {
+        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        glEnable(GL_POLYGON_OFFSET_LINE);
+        glPolygonOffset(-1.0f, -1.0f);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDisable(GL_CULL_FACE);
+
+        lineShader.use();
+        glUniform4f(lineColorLoc, 0.85f, 0.92f, 1.0f, 0.28f);
+        glLineWidth(1.0f);
+
+        const glm::mat4 staticWireMvp = viewProjBase;
+        glUniformMatrix4fv(lineMvpLoc, 1, GL_FALSE, glm::value_ptr(staticWireMvp));
+        if (scene.sharedVao != 0) {
+            glBindVertexArray(scene.sharedVao);
+            for (const auto& mesh : scene.meshes) {
+                if (!mesh.visible || mesh.isHidden || mesh.indexCount == 0 || mesh.skin) continue;
+                if (mesh.transformNodeIdx >= 0 && !mesh.bakedWorldInSharedVbo) continue;
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(mesh.indexCount), GL_UNSIGNED_INT,
+                               reinterpret_cast<const void*>(mesh.sharedIndexByteOffset));
+            }
+        }
+        glDisable(GL_POLYGON_OFFSET_LINE);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    }
+
+    // Cache live node world positions for ViewportView's skeleton overlay
+    if (settings.showSkeletonOverlay) {
+        const size_t nNodes = scene.transformNodes.size();
+        m_lastNodeWorldPositions.resize(nNodes);
+        for (size_t ni = 0; ni < nNodes; ++ni) {
+            const float* cols = (anyNodeAnims && ni < static_cast<size_t>(numTransformSlots) && nodeAnimPtr[ni] != 0)
+                ? animNodeSlots[ni].worldCols
+                : scene.transformNodes[ni].bindWorldCols;
+            glm::vec3 p(cols[12], cols[13], cols[14]);
+            if (rotZtoY) {
+                p = glm::vec3(p.x, p.z, -p.y);
+            }
+            m_lastNodeWorldPositions[ni] = p;
+        }
+    }
+
+    // Light gizmos are drawn as crisp Font Awesome lightbulb/sun icons in ViewportView.cpp
 
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE1);

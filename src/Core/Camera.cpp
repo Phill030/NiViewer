@@ -19,7 +19,7 @@ glm::mat4 OrbitCamera::getViewMatrix() const {
     return glm::lookAt(getEyePosition(), target, glm::vec3(0.0f, 1.0f, 0.0f));
 }
 
-void OrbitCamera::handleInputs(bool isHovered, bool isActive) {
+void OrbitCamera::handleInputs(bool isHovered, bool isActive, bool allowKeyboard) {
     ImGuiIO& io = ImGui::GetIO();
 
     // Zoom (Mouse Wheel) - when hovered over the viewport
@@ -51,6 +51,37 @@ void OrbitCamera::handleInputs(bool isHovered, bool isActive) {
             target += (-right * io.MouseDelta.x + up * io.MouseDelta.y) * panSpeed;
         }
     }
+
+    // WASD (+ Q/E vertical, Shift sprint) camera movement
+    if (allowKeyboard && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper) {
+        glm::vec3 move(0.0f);
+        glm::vec3 forward = glm::normalize(target - getEyePosition());
+        glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));
+        glm::vec3 worldUp(0.0f, 1.0f, 0.0f);
+
+        if (ImGui::IsKeyDown(ImGuiKey_W)) move += forward;
+        if (ImGui::IsKeyDown(ImGuiKey_S)) move -= forward;
+        if (ImGui::IsKeyDown(ImGuiKey_D)) move += right;
+        if (ImGui::IsKeyDown(ImGuiKey_A)) move -= right;
+        if (ImGui::IsKeyDown(ImGuiKey_E)) move += worldUp;
+        if (ImGui::IsKeyDown(ImGuiKey_Q)) move -= worldUp;
+
+        if (glm::dot(move, move) > 1e-6f) {
+            float dt = std::clamp(io.DeltaTime, 0.0f, 0.1f);
+            float baseSpeed = std::max(distance * 0.9f, 15.0f);
+            if (io.KeyShift) baseSpeed *= 3.0f;
+            target += glm::normalize(move) * (baseSpeed * dt);
+        }
+    }
+
+    // Turntable auto-orbit (pauses while user drags to orbit or pan)
+    const bool userDragging = isActive && (ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseDown(ImGuiMouseButton_Right));
+    if (turntableEnabled && !userDragging) {
+        float dt = std::clamp(io.DeltaTime, 0.0f, 0.1f);
+        yaw += turntableSpeed * dt;
+        if (yaw > 180.0f) yaw -= 360.0f;
+        if (yaw < -180.0f) yaw += 360.0f;
+    }
 }
 
 void OrbitCamera::frameBounds(const glm::vec3& minBound, const glm::vec3& maxBound, bool rotateZtoY) {
@@ -75,4 +106,15 @@ void OrbitCamera::frameBounds(const glm::vec3& minBound, const glm::vec3& maxBou
     distance = radius * 2.2f;
     yaw = 45.0f;
     pitch = 25.0f;
+}
+
+void OrbitCamera::setViewPreset(CameraViewPreset preset) {
+    switch (preset) {
+        case CameraViewPreset::Front:  yaw = 0.0f;    pitch = 0.0f;   break;
+        case CameraViewPreset::Back:   yaw = 180.0f;  pitch = 0.0f;   break;
+        case CameraViewPreset::Left:   yaw = -90.0f;  pitch = 0.0f;   break;
+        case CameraViewPreset::Right:  yaw = 90.0f;   pitch = 0.0f;   break;
+        case CameraViewPreset::Top:    yaw = 0.0f;    pitch = 89.0f;  break;
+        case CameraViewPreset::Bottom: yaw = 0.0f;    pitch = -89.0f; break;
+    }
 }
