@@ -1,5 +1,5 @@
 <h1 align="center">NiViewer</h1>
-<img width="1920" height="1017" alt="NiViewer_V6474tUHIL" src="https://github.com/user-attachments/assets/2ee9c7a5-d13e-4750-a40e-ddcc843f9abf" />
+<img width="1920" height="1040" alt="NiViewer" src="https://github.com/user-attachments/assets/6e326574-33bc-4285-a9f0-3580855e6b98" />
 
 ---
 
