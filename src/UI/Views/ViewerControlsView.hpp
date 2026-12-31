@@ -18,4 +18,6 @@ public:
 
 private:
     char m_customTextureDir[512] = "";
+    std::string m_cachedFilePath;
+    std::string m_cachedFilename;
 };

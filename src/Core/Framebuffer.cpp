@@ -43,8 +43,22 @@ void Framebuffer::resize(int newWidth, int newHeight) {
     if (newWidth <= 0 || newHeight <= 0) return;
     if (newWidth == width && newHeight == height && fbo != 0) return;
 
-    cleanup();
-    init(newWidth, newHeight);
+    if (fbo == 0 || textureColor == 0 || rbo == 0) {
+        cleanup();
+        init(newWidth, newHeight);
+        return;
+    }
+
+    width = newWidth;
+    height = newHeight;
+
+    glBindTexture(GL_TEXTURE_2D, textureColor);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
 }
 
 void Framebuffer::bind() const {
