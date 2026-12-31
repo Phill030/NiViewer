@@ -1071,7 +1071,7 @@ void ViewerUI::renderHelpWindow() {
 
             if (ImGui::BeginTabItem(ICON_FA_CIRCLE_INFO "  About", nullptr, t2)) {
                 ImGui::Spacing();
-                ImGui::TextColored(ImVec4(0.55f, 0.82f, 1.0f, 1.0f), "NiViewer");
+                ImGui::TextColored(ImVec4(0.55f, 0.82f, 1.0f, 1.0f), "NiViewer v1.0");
                 ImGui::TextDisabled("Gamebryo / NetImmerse Asset Viewer, Inspector & Exporter");
                 ImGui::Separator();
                 ImGui::Spacing();

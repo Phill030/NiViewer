@@ -61,7 +61,7 @@ struct CliOptions
 
 void printHelp() {
     std::cout
-        << "NiViewer — Gamebryo/NIF Viewer & Headless Exporter\n\n"
+        << "NiViewer v1.0 — Gamebryo/NIF Viewer & Headless Exporter\n\n"
         << "Usage:\n"
         << "  NiViewer.exe [file.nif]                         Launch GUI\n"
         << "  NiViewer.exe -i <file.nif> [export options]     Run headless CLI\n\n"

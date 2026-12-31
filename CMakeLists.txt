@@ -6,7 +6,7 @@ if (POLICY CMP0141)
   set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<AND:$<C_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:MSVC>>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>")
 endif()
 
-project ("NiViewer")
+project ("NiViewer" VERSION 1.0)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
@@ -195,6 +195,10 @@ target_link_libraries(NiViewer PRIVATE
 
 # Copy DLL and icon font on Windows post-build
 if(WIN32)
+    set_target_properties(NiViewer PROPERTIES WIN32_EXECUTABLE TRUE)
+    if(MSVC)
+        target_link_options(NiViewer PRIVATE "/ENTRY:mainCRTStartup")
+    endif()
     target_link_libraries(NiViewer PRIVATE comdlg32)
     add_custom_command(TARGET NiViewer POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

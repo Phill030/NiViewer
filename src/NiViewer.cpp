@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
 
-    GLFWwindow* window = glfwCreateWindow(1440, 900, "NiViewer", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(1440, 900, "NiViewer v1.0", nullptr, nullptr);
     if (!window) {
         std::cerr << "Failed to create GLFW window\n";
         glfwTerminate();
